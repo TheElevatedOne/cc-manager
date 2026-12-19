@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Added: Ctrl+Enter inside a session starts a new line in the prompt instead of sending it.
 - Added: mouse: a click on a session in the bar opens it and a click on `CC Manager` returns to the
