@@ -232,18 +232,21 @@ pub fn open(cfg: &Config, state: &State, exe: &Path, key: &str) -> Result<(Left,
         let hint = prepare_open(cfg, exe, session, &all);
         tmux.take_request();
         let status = tmux.attach_command(name, hint.as_deref()).status()?;
-        let forward = match tmux.take_request() {
-            Request::Quit => return Ok((Left::Quit, key)),
-            Request::Next => true,
-            Request::Previous => false,
-            Request::None if status.success() => return Ok((Left::Detached, key)),
-            Request::None => return Ok((Left::Ended, key)),
-        };
-        // The sessions that can be opened, in the order of the dashboard.
+        let request = tmux.take_request();
+        // The sessions that can be opened, in the order of the dashboard and the bar.
         let ring: Vec<&Session> = all.iter().filter(|s| s.tmux(cfg).is_some()).collect();
         let here = ring.iter().position(|s| s.key == key).unwrap_or(0);
-        let step = if forward { 1 } else { ring.len() - 1 };
-        key = ring[(here + step) % ring.len()].key.clone();
+        let next = match request {
+            Request::Quit => return Ok((Left::Quit, key)),
+            Request::None if status.success() => return Ok((Left::Detached, key)),
+            Request::None => return Ok((Left::Ended, key)),
+            Request::Next => ring.get((here + 1) % ring.len()),
+            Request::Previous => ring.get((here + ring.len() - 1) % ring.len()),
+            Request::Open(n) => ring.get(n.wrapping_sub(1)),
+        };
+        if let Some(session) = next {
+            key = session.key.clone();
+        }
     }
 }
 

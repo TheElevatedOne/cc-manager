@@ -24,6 +24,8 @@ pub struct Config {
     /// Keys that open the previous and the next session from inside a session.
     pub prev_key: String,
     pub next_key: String,
+    /// Ctrl+Enter inside a session starts a new line instead of sending the prompt.
+    pub ctrl_enter_newline: bool,
     /// Also bind the detach key in tmux servers the manager did not start.
     pub bind_foreign_detach: bool,
     /// Replace the configuration of other tmux servers that host only Claude Code
@@ -76,6 +78,7 @@ impl Default for Config {
             shell_key: "F2".into(),
             prev_key: "F3".into(),
             next_key: "F4".into(),
+            ctrl_enter_newline: true,
             bind_foreign_detach: true,
             restyle_foreign: true,
             tmux_conf: "~/.config/cc-manager/tmux.conf".into(),

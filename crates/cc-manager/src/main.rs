@@ -295,8 +295,11 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
         sessions::Host::External => false,
     };
     let accent = cfg.tmux_accent();
-    let mut out = format!("#[fg={accent} bold] ✻ CC Manager #[default] ");
-    for session in &list {
+    // Each part is a mouse range the click binding reads: `dashboard`, or the number of a session.
+    let mut out =
+        format!("#[range=user|dashboard]#[fg={accent} bold] ✻ CC Manager #[default]#[norange] ");
+    for (i, session) in list.iter().enumerate() {
+        out.push_str(&format!("#[range=user|{}]", i + 1));
         let name = session.name.replace('#', "");
         let glyph = match session.status() {
             "busy" => format!("#[fg={accent}]✻"),
@@ -308,10 +311,12 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
         };
         if here(session) {
             out.push_str(&format!(
-                "#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default]   "
+                "#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default] #[norange]  "
             ));
         } else {
-            out.push_str(&format!("  {glyph}#[default dim] {name}#[default]   "));
+            out.push_str(&format!(
+                "  {glyph}#[default dim] {name}#[default] #[norange]  "
+            ));
         }
     }
     print!("{out}");

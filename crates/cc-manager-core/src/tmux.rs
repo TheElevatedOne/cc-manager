@@ -28,6 +28,8 @@ pub enum Request {
     Next,
     /// Open the previous session.
     Previous,
+    /// Open the n-th session of the bar (clicked with the mouse).
+    Open(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,11 +276,13 @@ set -g status-interval 2
 set -g status-style bg=default,fg=default
 set -g status-left-length 300
 set -g status-right-length 100
-set -g status-left {left}
-set -g status-right {right}
-set -g window-status-format \"\"
-set -g window-status-current-format \"\"
-set -g message-style \"fg={accent},bg=default\"
+# The bar. Its parts are mouse ranges: dashboard, and the number of each session.
+set -g status-format[0] {bar}
+# A click on the name returns to the dashboard, a click on a session opens it.
+bind -n MouseDown1Status if -F \"#{{==:#{{mouse_status_range}},dashboard}}\" {{ detach-client }} {{ if -F \"#{{mouse_status_range}}\" {{ set -sF @cc-manager-request \"open:#{{mouse_status_range}}\" ; detach-client }} }}
+unbind -n WheelUpStatus
+unbind -n WheelDownStatus
+{ctrl_enter}set -g message-style \"fg={accent},bg=default\"
 set -g mode-style reverse
 # Back to the dashboard.
 bind -n {key} detach-client
@@ -306,8 +310,13 @@ source-file -q {user_quoted}
             prev_key = cfg.prev_key,
             mouse = on_off(cfg.mouse),
             status = if cfg.status_bar { "2" } else { "off" },
-            left = quote(&left),
-            right = quote(&right),
+            bar = quote(&format!("#[align=left]{left}#[align=right]{right}")),
+            ctrl_enter = if cfg.ctrl_enter_newline {
+                // Claude Code submits on Ctrl+Enter when it runs in tmux; Alt+Enter is its newline.
+                "bind -n C-Enter if -F \"#{@cc-shell}\" { send-keys C-Enter } { send-keys M-Enter }\n"
+            } else {
+                ""
+            },
             user_quoted = quote(&user.to_string_lossy()),
         );
         if let Some(dir) = conf.parent() {
@@ -415,7 +424,10 @@ source-file -q {user_quoted}
             "quit" => Request::Quit,
             "next" => Request::Next,
             "prev" => Request::Previous,
-            _ => return Request::None,
+            other => match other.strip_prefix("open:").and_then(|n| n.parse().ok()) {
+                Some(n) => Request::Open(n),
+                None => return Request::None,
+            },
         };
         let _ = self.run(["set", "-su", "@cc-manager-request"]);
         request
@@ -546,7 +558,15 @@ mod tests {
             1
         );
         let keys = show(&["list-keys"]);
-        for key in ["C-q", "F2", "F3", "F4", "S-PPage"] {
+        for key in [
+            "C-q",
+            "F2",
+            "F3",
+            "F4",
+            "S-PPage",
+            "C-Enter",
+            "MouseDown1Status",
+        ] {
             assert!(
                 keys.lines()
                     .any(|l| l.contains("-T root") && l.contains(key)),
@@ -559,6 +579,10 @@ mod tests {
             .unwrap();
         assert_eq!(tmux.take_request(), Request::Next);
         assert_eq!(tmux.take_request(), Request::None);
+        tmux.run(["set", "-s", "@cc-manager-request", "open:3"])
+            .unwrap();
+        assert_eq!(tmux.take_request(), Request::Open(3));
+        assert!(show(&["show", "-gv", "status-format[0]"]).contains("status-line"));
 
         tmux.reset_to_defaults().unwrap();
         assert_eq!(show(&["show", "-gv", "status"]), "on");

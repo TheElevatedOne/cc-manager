@@ -7,20 +7,7 @@ one terminal instead of one tab per project. You see every session with its stat
 open one, leave it again, start new ones and close the finished ones. It uses the Claude Code you are already
 logged in to: no API key, nothing billed per token.
 
-```text
- ✻ CC Manager  3 sessions                                               oauth · 2m ago
-   Session ███░░░░░░░ 29% · resets 21:50     Week ░░░░░░░░░░ 4% · resets Sat 08:00
-──────────────────────────────────────────────────────────────────────────────────────
-    Status    Name        Model      Effort Context Tokens  Directory          Host
- ❯ 1. ● idle    General ★   Opus 5.5   xhigh  212k    2.72M   ~/.claude/general  managed
-   2. ✻ working bulwark     Fable 5.2  high   362k    2.07M   ~/code/bulwark     managed
-   3. ● done    website     Fable 5.2  high   231k    1.37M   ~/code/website     external
-    ⎿  pid 2191 · claude 2.1.346 · in 440 · out 65k · cache write 2.65M · cache read 21.1M
-── General ───────────────────────────────────────────────────────────────────────────
-  (the live screen of the selected session)
-──────────────────────────────────────────────────────────────────────────────────────
-  ? for shortcuts · enter to open · n new · x close · i send · g manager · q quit
-```
+![The dashboard: usage limits on top, the list of sessions with status, model, effort and tokens, and a live preview of the selected session](docs/screenshot.png)
 
 The dashboard is drawn the way Claude Code draws itself: no boxes, thin rules, dim hints, a `❯` pointer and
 Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Code's own.
@@ -129,6 +116,9 @@ Press <kbd>n</kbd>, type a directory or a few letters of a project you have used
 | <kbd>?</kbd> | Help |
 | <kbd>q</kbd> | Quit. The sessions keep running |
 
+The mouse works in the list too: the wheel moves, a click selects a session and a click on the selected
+session opens it.
+
 In the list, `★` marks the manager and a green `● done` a session that finished working since you last
 opened it.
 
@@ -145,6 +135,9 @@ Every key is pressed on its own, like <kbd>Ctrl</kbd>+<kbd>Q</kbd>. The rule und
 | <kbd>F2</kbd> | Open a shell in the directory of the session. <kbd>F2</kbd> again, or `exit`, closes it and returns to the session |
 | <kbd>F3</kbd> / <kbd>F4</kbd> | Previous / next session, in the order of the dashboard |
 | <kbd>Shift</kbd>+<kbd>PageUp</kbd> | Scroll back; <kbd>q</kbd> leaves scrolling. The mouse wheel works too |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | New line in the prompt, like <kbd>Shift</kbd>+<kbd>Enter</kbd>, instead of sending it |
+| Click on a session in the bar | Open that session |
+| Click on `CC Manager` in the bar | Back to the dashboard |
 
 Above an open session is a bar with one tab per session and its status, and the usage limits. A rule under
 it separates it from the session and lists these keys.
@@ -228,6 +221,7 @@ is in [data/config.example.toml](data/config.example.toml).
 | `detach_key` | `"C-q"` | Key that returns to the dashboard, in tmux notation |
 | `shell_key` | `"F2"` | Key that opens a shell in the directory of the session and closes it again |
 | `prev_key` / `next_key` | `"F3"` / `"F4"` | Keys that open the previous / next session from inside a session |
+| `ctrl_enter_newline` | `true` | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> inside a session starts a new line instead of sending the prompt |
 | `bind_foreign_detach` | `true` | Bind that key also in other tmux servers when you open a session there |
 | `restyle_foreign` | `true` | Give other tmux servers that host only Claude Code sessions the built-in configuration |
 | `tmux_conf` | `"~/.config/cc-manager/tmux.conf"` | Your tmux settings, loaded after the built-in ones |

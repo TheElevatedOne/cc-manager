@@ -155,6 +155,8 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn table(frame: &mut Frame, area: Rect, app: &App) {
+    app.list_top.set(area.y + 1);
+    app.list_rows.set(area.height.saturating_sub(1));
     let head = [
         "",
         "",

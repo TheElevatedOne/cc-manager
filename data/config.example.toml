@@ -20,6 +20,9 @@ shell_key = "F2"
 # Keys that open the previous and the next session from inside a session.
 prev_key = "F3"
 next_key = "F4"
+# Ctrl+Enter inside a session starts a new line instead of sending the prompt.
+# Claude Code in tmux would send it; Shift+Enter and Alt+Enter always make a new line.
+ctrl_enter_newline = true
 # Bind that key also in tmux servers the manager did not start, when a session there is opened.
 bind_foreign_detach = true
 # Replace the configuration of other tmux servers that host only Claude Code sessions

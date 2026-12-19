@@ -16,8 +16,9 @@ use ratatui::{
     DefaultTerminal,
     crossterm::{
         event::{
-            self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
-            KeyEventKind, KeyModifiers,
+            self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+            EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
+            MouseEvent, MouseEventKind,
         },
         execute, terminal,
     },
@@ -288,6 +289,9 @@ struct App {
     pending_select: Option<String>,
     /// Start of the dashboard, the clock of the working animation.
     started: Instant,
+    /// Screen row of the first session and how many are drawn, for the mouse.
+    list_top: std::cell::Cell<u16>,
+    list_rows: std::cell::Cell<u16>,
     quit: bool,
     /// The terminal was already given back (quit from inside a session).
     left_screen: bool,
@@ -712,6 +716,33 @@ impl App {
         }
     }
 
+    /// The list follows the mouse: the wheel moves, a click selects, a click on the
+    /// selected session opens it.
+    fn mouse(&mut self, term: &mut DefaultTerminal, mouse: MouseEvent) {
+        if !matches!(self.mode, Mode::Normal) {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollDown => self.select(self.selected as isize + 1),
+            MouseEventKind::ScrollUp => self.select(self.selected as isize - 1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some(index) = mouse.row.checked_sub(self.list_top.get()) else {
+                    return;
+                };
+                let index = index as usize;
+                if index >= self.list_rows.get() as usize || index >= self.sessions.len() {
+                    return;
+                }
+                if index == self.selected {
+                    self.enter_index(term, index);
+                } else {
+                    self.select(index as isize);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn paste(&mut self, text: &str) {
         let text = text.replace(['\n', '\r'], " ");
         match &mut self.mode {
@@ -752,6 +783,7 @@ impl App {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => self.key(term, key),
                 Event::Paste(text) => self.paste(&text),
+                Event::Mouse(mouse) => self.mouse(term, mouse),
                 _ => {}
             }
         }
@@ -761,13 +793,17 @@ impl App {
 
 fn enter_screen() -> DefaultTerminal {
     let mut term = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let _ = term.clear();
     term
 }
 
 fn leave_screen() {
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste
+    );
     ratatui::restore();
 }
 
@@ -804,6 +840,8 @@ pub fn run(cfg: Config) -> Result<()> {
         attention: HashSet::new(),
         pending_select: None,
         started: Instant::now(),
+        list_top: std::cell::Cell::new(0),
+        list_rows: std::cell::Cell::new(0),
         quit: false,
         left_screen: false,
     };
