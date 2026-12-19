@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/cc-manager-core", "crates/cc-manager"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/TheElevatedOne/cc-manager"
+publish = false
+
+[workspace.dependencies]
+cc-manager-core = { path = "crates/cc-manager-core" }
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+dirs = "6"
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+ureq = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

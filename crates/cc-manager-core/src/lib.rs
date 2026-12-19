@@ -1,0 +1,14 @@
+//! Core of CC Manager: everything that is not drawing or argument parsing.
+
+pub mod claude;
+pub mod config;
+pub mod ops;
+pub mod projects;
+pub mod sessions;
+pub mod tmux;
+pub mod usage;
+
+/// Current time as Unix seconds.
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}

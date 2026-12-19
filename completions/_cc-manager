@@ -1,0 +1,360 @@
+#compdef cc-manager
+
+autoload -U is-at-least
+
+_cc-manager() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_cc-manager_commands" \
+"*::: :->cc-manager" \
+&& ret=0
+    case $state in
+    (cc-manager)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:cc-manager-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'--json[Print JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(ls)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'--json[Print JSON]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(new)
+_arguments "${_arguments_options[@]}" : \
+'-n+[Name of the session]:NAME:_default' \
+'--name=[Name of the session]:NAME:_default' \
+'-r+[Resume a conversation by id; without an id Claude Code shows its picker]::ID:_default' \
+'--resume=[Resume a conversation by id; without an id Claude Code shows its picker]::ID:_default' \
+'-m+[Model of the session]:MODEL:_default' \
+'--model=[Model of the session]:MODEL:_default' \
+'-e+[Effort of the session]:EFFORT:(low medium high xhigh max)' \
+'--effort=[Effort of the session]:EFFORT:(low medium high xhigh max)' \
+'--config=[Configuration file]:FILE:_files' \
+'(-r --resume)-c[Continue the latest conversation of the directory]' \
+'(-r --resume)--continue[Continue the latest conversation of the directory]' \
+'-a[Open the session after starting it]' \
+'--attach[Open the session after starting it]' \
+'--manager[Make the session the manager]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::dir -- Directory or project name (default\: the current directory):_files -/' \
+'*::args -- Further arguments for claude, after `--`:_default' \
+&& ret=0
+;;
+(attach)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+&& ret=0
+;;
+(a)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+&& ret=0
+;;
+(close)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+&& ret=0
+;;
+(send)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'--no-enter[Type the text but do not submit it]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+'*::text -- The text to send:_default' \
+&& ret=0
+;;
+(peek)
+_arguments "${_arguments_options[@]}" : \
+'-l+[Number of lines from the bottom of the screen]:LINES:_default' \
+'--lines=[Number of lines from the bottom of the screen]:LINES:_default' \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+&& ret=0
+;;
+(manager)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'()--clear[No session is the manager]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::session:_default' \
+&& ret=0
+;;
+(usage)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'--json[Print JSON]' \
+'--refresh[Ask the server now instead of using recent numbers]' \
+'--tmux[Format for the tmux status bar]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(status-line)
+_arguments "${_arguments_options[@]}" : \
+'--current=[]:CURRENT:_default' \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell:(bash elvish fish powershell zsh)' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_cc-manager__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:cc-manager-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(new)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(attach)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(close)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(send)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(peek)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(manager)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(usage)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status-line)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_cc-manager_commands] )) ||
+_cc-manager_commands() {
+    local commands; commands=(
+'list:List the running sessions' \
+'ls:List the running sessions' \
+'new:Start a session in a directory or a known project' \
+'attach:Open a session in this terminal' \
+'a:Open a session in this terminal' \
+'close:Close a session; its conversation stays on disk' \
+'send:Type a prompt into a session' \
+'peek:Print the screen of a session' \
+'manager:Show the manager session, or make a session the manager' \
+'usage:Show the usage limits of the account' \
+'status-line:Print the session tabs for the tmux status bar' \
+'completions:Print a shell completion script' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'cc-manager commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__attach_commands] )) ||
+_cc-manager__subcmd__attach_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager attach commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__close_commands] )) ||
+_cc-manager__subcmd__close_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager close commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__completions_commands] )) ||
+_cc-manager__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager completions commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help_commands] )) ||
+_cc-manager__subcmd__help_commands() {
+    local commands; commands=(
+'list:List the running sessions' \
+'new:Start a session in a directory or a known project' \
+'attach:Open a session in this terminal' \
+'close:Close a session; its conversation stays on disk' \
+'send:Type a prompt into a session' \
+'peek:Print the screen of a session' \
+'manager:Show the manager session, or make a session the manager' \
+'usage:Show the usage limits of the account' \
+'status-line:Print the session tabs for the tmux status bar' \
+'completions:Print a shell completion script' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'cc-manager help commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__attach_commands] )) ||
+_cc-manager__subcmd__help__subcmd__attach_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help attach commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__close_commands] )) ||
+_cc-manager__subcmd__help__subcmd__close_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help close commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__completions_commands] )) ||
+_cc-manager__subcmd__help__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help completions commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__help_commands] )) ||
+_cc-manager__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help help commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__list_commands] )) ||
+_cc-manager__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help list commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__manager_commands] )) ||
+_cc-manager__subcmd__help__subcmd__manager_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help manager commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__new_commands] )) ||
+_cc-manager__subcmd__help__subcmd__new_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help new commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__peek_commands] )) ||
+_cc-manager__subcmd__help__subcmd__peek_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help peek commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__send_commands] )) ||
+_cc-manager__subcmd__help__subcmd__send_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help send commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__status-line_commands] )) ||
+_cc-manager__subcmd__help__subcmd__status-line_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help status-line commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__usage_commands] )) ||
+_cc-manager__subcmd__help__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help usage commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__list_commands] )) ||
+_cc-manager__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager list commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager_commands] )) ||
+_cc-manager__subcmd__manager_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__new_commands] )) ||
+_cc-manager__subcmd__new_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager new commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__peek_commands] )) ||
+_cc-manager__subcmd__peek_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager peek commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__send_commands] )) ||
+_cc-manager__subcmd__send_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager send commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__status-line_commands] )) ||
+_cc-manager__subcmd__status-line_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager status-line commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__usage_commands] )) ||
+_cc-manager__subcmd__usage_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager usage commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_cc-manager" ]; then
+    _cc-manager "$@"
+else
+    compdef _cc-manager cc-manager
+fi

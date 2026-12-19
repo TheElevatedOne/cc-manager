@@ -1,0 +1,52 @@
+# CC Manager configuration. Copy to ~/.config/cc-manager/config.toml.
+# Every value below is the default.
+
+# Program started for a session.
+claude_bin = "claude"
+# Arguments added to every session started by the manager.
+default_args = []
+# Globs of project directories offered in the new-session dialog and to `cc-manager new`.
+# `*` stands for one directory level, e.g. ["~/workdir/*/*"].
+project_roots = []
+# Models offered in the new-session dialog.
+models = ["fable", "opus", "sonnet", "haiku"]
+
+# Name of the private tmux server that hosts the sessions.
+socket_name = "cc-manager"
+# Key that returns from a session to the dashboard, in tmux notation.
+detach_key = "C-q"
+# Key that opens a shell in the directory of the session, and closes it again.
+shell_key = "F2"
+# Keys that open the previous and the next session from inside a session.
+prev_key = "F3"
+next_key = "F4"
+# Bind that key also in tmux servers the manager did not start, when a session there is opened.
+bind_foreign_detach = true
+# Replace the configuration of other tmux servers that host only Claude Code sessions
+# with the built-in one when a session there is opened.
+restyle_foreign = true
+# Your own tmux settings for the private server, loaded after the built-in ones.
+tmux_conf = "~/.config/cc-manager/tmux.conf"
+# Show the keys in a message when a session is opened and the bar is off.
+show_keys = true
+# Accent colour as #rrggbb. The default is Claude Code's own.
+accent = "#d77757"
+# Bar with session tabs and usage, and a rule with the keys, above an open session.
+status_bar = true
+# tmux mouse support inside sessions.
+mouse = true
+
+# Refresh interval of the dashboard in milliseconds.
+refresh_ms = 1000
+# Read the usage limits from the account (OAuth, no API key).
+oauth_usage = true
+# Ask for usage only when nothing newer than this many seconds is known.
+usage_refresh_secs = 300
+
+[manager]
+# Directory of the manager session. A session running there is the manager.
+# cwd = "~/.claude/general"
+# Command that starts it. Empty: `claude --continue` in cwd.
+command = []
+# Extra environment for the manager session.
+env = {}

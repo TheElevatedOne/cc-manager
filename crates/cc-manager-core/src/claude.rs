@@ -1,0 +1,322 @@
+//! What Claude Code itself writes to disk: the registry of running sessions
+//! (`~/.claude/sessions/<pid>.json`) and the transcripts (`~/.claude/projects/<slug>/<id>.jsonl`).
+
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+pub fn claude_dir() -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => dirs::home_dir().unwrap_or_default().join(".claude"),
+    }
+}
+
+/// One entry of Claude Code's own registry of running sessions.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSession {
+    pub pid: u32,
+    pub session_id: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub started_at: u64,
+    pub name: Option<String>,
+    pub status: Option<String>,
+    pub status_updated_at: Option<u64>,
+    pub updated_at: Option<u64>,
+    pub version: Option<String>,
+    pub kind: Option<String>,
+    pub tmux: Option<String>,
+    pub proc_start: Option<String>,
+}
+
+/// Start time of a process (field 22 of `/proc/<pid>/stat`), `None` when it is gone.
+fn proc_start(pid: u32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19).map(str::to_string)
+}
+
+/// Interactive Claude Code sessions that are running right now.
+pub fn live_sessions() -> Vec<LiveSession> {
+    let mut out = Vec::new();
+    let Ok(dir) = fs::read_dir(claude_dir().join("sessions")) else { return out };
+    for entry in dir.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Ok(session) = serde_json::from_str::<LiveSession>(&text) else { continue };
+        // The file outlives a crashed process, and the pid may have been reused since.
+        let Some(start) = proc_start(session.pid) else { continue };
+        if session.proc_start.as_ref().is_some_and(|s| *s != start) {
+            continue;
+        }
+        if session.kind.as_deref().is_some_and(|k| k != "interactive") {
+            continue;
+        }
+        out.push(session);
+    }
+    out
+}
+
+/// The tmux socket and pane a process runs in, from its environment.
+pub fn proc_tmux(pid: u32) -> Option<(PathBuf, String)> {
+    let env = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let (mut socket, mut pane) = (None, None);
+    for var in env.split(|b| *b == 0) {
+        let var = String::from_utf8_lossy(var);
+        if let Some(v) = var.strip_prefix("TMUX=") {
+            socket = v.split(',').next().map(PathBuf::from);
+        } else if let Some(v) = var.strip_prefix("TMUX_PANE=") {
+            pane = Some(v.to_string());
+        }
+    }
+    Some((socket?, pane?))
+}
+
+/// Directory name Claude Code uses for a working directory under `projects/`.
+pub fn slug(cwd: &str) -> String {
+    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// Find the transcript of a session.
+pub fn transcript_path(session_id: &str, cwd: &str) -> Option<PathBuf> {
+    let projects = claude_dir().join("projects");
+    let file = format!("{session_id}.jsonl");
+    let direct = projects.join(slug(cwd)).join(&file);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    // The session may have been started in another directory.
+    fs::read_dir(projects).ok()?.flatten().map(|e| e.path().join(&file)).find(|p| p.is_file())
+}
+
+/// Numbers read from a transcript.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Stats {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Tokens in the context window at the last response.
+    pub context: u64,
+    /// Number of model responses.
+    pub responses: u64,
+    /// Tokens spent by subagents (already included in the sums above).
+    pub subagents: u64,
+    /// Unix seconds of the last response.
+    pub last_response: Option<i64>,
+}
+
+impl Stats {
+    /// Tokens that count: input, cache writes and output. Cache reads are nearly free.
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_write
+    }
+}
+
+#[derive(Deserialize)]
+struct Record {
+    #[serde(rename = "type", default)]
+    kind: String,
+    message: Option<Message>,
+    effort: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    sidechain: bool,
+    timestamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: Option<String>,
+    model: Option<String>,
+    usage: Option<RawUsage>,
+}
+
+#[derive(Deserialize)]
+struct RawUsage {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+}
+
+/// Reads one transcript file incrementally: every call parses only what was appended.
+#[derive(Debug)]
+struct FileTracker {
+    path: PathBuf,
+    offset: u64,
+    /// input, output, cache write, cache read per response id. A response is written
+    /// once per content block, each time with the usage known so far.
+    by_id: HashMap<String, [u64; 4]>,
+    sums: [u64; 4],
+    model: Option<String>,
+    effort: Option<String>,
+    context: u64,
+    last_timestamp: Option<String>,
+}
+
+impl FileTracker {
+    fn new(path: PathBuf) -> Self {
+        FileTracker {
+            path,
+            offset: 0,
+            by_id: HashMap::new(),
+            sums: [0; 4],
+            model: None,
+            effort: None,
+            context: 0,
+            last_timestamp: None,
+        }
+    }
+
+    fn update(&mut self) {
+        let Ok(mut file) = File::open(&self.path) else { return };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.offset {
+            *self = FileTracker::new(self.path.clone());
+        }
+        if len == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut reader = BufReader::with_capacity(1 << 16, file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                // A line without its newline is still being written.
+                Ok(n) if n > 0 && line.last() == Some(&b'\n') => {
+                    self.offset += n as u64;
+                    self.ingest(&line);
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn ingest(&mut self, line: &[u8]) {
+        // Cheap filter before parsing: transcripts hold many large non-message records.
+        let Ok(text) = std::str::from_utf8(line) else { return };
+        if !text.contains("\"type\":\"assistant\"") {
+            return;
+        }
+        let Ok(record) = serde_json::from_str::<Record>(text) else { return };
+        if record.kind != "assistant" {
+            return;
+        }
+        let Some(message) = record.message else { return };
+        let Some(usage) = message.usage else { return };
+        let new = [
+            usage.input_tokens.unwrap_or(0),
+            usage.output_tokens.unwrap_or(0),
+            usage.cache_creation_input_tokens.unwrap_or(0),
+            usage.cache_read_input_tokens.unwrap_or(0),
+        ];
+        let id = message.id.unwrap_or_else(|| format!("#{}", self.by_id.len()));
+        let old = self.by_id.insert(id, new).unwrap_or([0; 4]);
+        for i in 0..4 {
+            self.sums[i] = self.sums[i] + new[i] - old[i].min(self.sums[i]);
+        }
+        if let Some(model) = message.model.filter(|m| !m.starts_with('<')) {
+            self.model = Some(model);
+        }
+        if record.effort.is_some() {
+            self.effort = record.effort;
+        }
+        if !record.sidechain {
+            self.context = new.iter().sum();
+        }
+        if record.timestamp.is_some() {
+            self.last_timestamp = record.timestamp;
+        }
+    }
+}
+
+/// Statistics of one session: its transcript plus the transcripts of its subagents.
+#[derive(Debug)]
+pub struct SessionTracker {
+    main: FileTracker,
+    subagents: HashMap<PathBuf, FileTracker>,
+}
+
+impl SessionTracker {
+    pub fn new(transcript: PathBuf) -> Self {
+        SessionTracker { main: FileTracker::new(transcript), subagents: HashMap::new() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.main.path
+    }
+
+    pub fn update(&mut self) -> Stats {
+        self.main.update();
+        if let Ok(dir) = fs::read_dir(self.main.path.with_extension("").join("subagents")) {
+            for path in dir.flatten().map(|e| e.path()) {
+                if path.extension().is_some_and(|e| e == "jsonl") {
+                    self.subagents.entry(path.clone()).or_insert_with(|| FileTracker::new(path));
+                }
+            }
+        }
+        let mut sums = self.main.sums;
+        let mut sub_total = 0;
+        for tracker in self.subagents.values_mut() {
+            tracker.update();
+            for i in 0..4 {
+                sums[i] += tracker.sums[i];
+            }
+            sub_total += tracker.sums[0] + tracker.sums[1] + tracker.sums[2];
+        }
+        Stats {
+            model: self.main.model.clone(),
+            effort: self.main.effort.clone(),
+            input: sums[0],
+            output: sums[1],
+            cache_write: sums[2],
+            cache_read: sums[3],
+            context: self.main.context,
+            responses: self.main.by_id.len() as u64,
+            subagents: sub_total,
+            last_response: self
+                .main
+                .last_timestamp
+                .as_deref()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp()),
+        }
+    }
+}
+
+/// `claude-opus-5-5` → `Opus 5.5`, `claude-sonnet-4-5-20250929` → `Sonnet 4.5`.
+pub fn model_name(id: &str) -> String {
+    let (id, suffix) = match id.find('[') {
+        Some(i) => (&id[..i], &id[i..]),
+        None => (id, ""),
+    };
+    let mut words: Vec<String> = Vec::new();
+    let mut version: Vec<&str> = Vec::new();
+    for part in id.split('-').filter(|p| *p != "claude") {
+        if part.chars().all(|c| c.is_ascii_digit()) {
+            if part.len() < 6 {
+                version.push(part);
+            }
+        } else {
+            let mut chars = part.chars();
+            let first = chars.next().map(|c| c.to_ascii_uppercase()).unwrap_or(' ');
+            words.push(format!("{first}{}", chars.as_str()));
+        }
+    }
+    let mut out = words.join(" ");
+    if !version.is_empty() {
+        out = format!("{out} {}", version.join("."));
+    }
+    format!("{}{suffix}", out.trim())
+}

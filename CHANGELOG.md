@@ -1,0 +1,27 @@
+# Changelog
+
+## 0.1.0
+
+First release.
+
+- Added: dashboard listing every running Claude Code session with status, model, effort, context size,
+  tokens used and a live preview of its screen.
+- Added: sessions hosted in a private tmux server; open with Enter, return with Ctrl+Q, sessions survive
+  closing the dashboard.
+- Added: new-session dialog with project suggestions, start mode (new, continue, pick), model, effort and name.
+- Added: close, rename, send a prompt, and take over a session that runs in another terminal.
+- Added: manager session that is pinned, opened with `g` and started when it is not running.
+- Added: 5-hour and weekly usage limits read through OAuth, in the dashboard and in the bar above a session.
+- Added: the private tmux server has its own configuration and loads `~/.config/cc-manager/tmux.conf` for
+  your settings instead of your personal `tmux.conf`.
+- Added: another tmux server that hosts only Claude Code sessions gets the built-in configuration when a
+  session there is opened.
+- Added: the dashboard and the bar above a session look like Claude Code: rules, dim hints, `❯` pointer and
+  its accent colour; a rule with the keys separates the bar from the session.
+- Added: F2 inside a session opens a shell in its directory; F2 again closes it and returns to the session.
+- Added: F3 / F4 inside a session open the previous / next session, also across tmux servers;
+  Shift+PageUp scrolls back.
+- Added: Ctrl+B Q quits CC Manager from inside a session.
+  Quitting or closing the terminal never ends a session.
+- Added: `list`, `new`, `attach`, `close`, `send`, `peek`, `manager` and `usage` commands, and bash, zsh and
+  fish completions.

@@ -1,0 +1,735 @@
+//! The dashboard: state, input handling and the background readers.
+
+mod ansi;
+mod ui;
+
+use anyhow::Result;
+use cc_manager_core::{
+    config::{self, Config, State},
+    ops::{self, Start, StartOptions},
+    projects,
+    sessions::{self, Host, Session, StatsCache},
+    tmux::Tmux,
+    usage::{self, Usage},
+};
+use ratatui::{
+    DefaultTerminal,
+    crossterm::{
+        event::{
+            self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
+            KeyEventKind, KeyModifiers,
+        },
+        execute, terminal,
+    },
+    text::Line,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+enum Msg {
+    Sessions(Vec<Session>),
+    Usage(Usage),
+    Preview { key: String, text: String },
+}
+
+/// The pane whose screen the preview shows.
+#[derive(Clone, PartialEq)]
+struct PreviewTarget {
+    key: String,
+    tmux: Tmux,
+    pane: String,
+}
+
+#[derive(Default)]
+struct Shared {
+    target: Mutex<Option<PreviewTarget>>,
+    quit: AtomicBool,
+    /// Set while a session is entered: nobody looks at the dashboard then.
+    paused: AtomicBool,
+    refresh: AtomicBool,
+    refresh_usage: AtomicBool,
+}
+
+fn session_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
+    let mut stats = StatsCache::default();
+    let interval = Duration::from_millis(cfg.refresh_ms.max(250));
+    let mut last_full: Option<Instant> = None;
+    let mut last_preview: Option<Instant> = None;
+    let mut last_target: Option<PreviewTarget> = None;
+    while !shared.quit.load(Relaxed) {
+        if shared.paused.load(Relaxed) {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
+        if shared.refresh.swap(false, Relaxed) || last_full.is_none_or(|t| t.elapsed() >= interval)
+        {
+            let mut list = sessions::discover(&cfg);
+            stats.fill(&mut list);
+            if tx.send(Msg::Sessions(list)).is_err() {
+                break;
+            }
+            last_full = Some(Instant::now());
+        }
+        let target = shared.target.lock().unwrap().clone();
+        if target != last_target
+            || last_preview.is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+        {
+            if let Some(t) = &target {
+                let text = t.tmux.capture(&t.pane, true).unwrap_or_default();
+                if tx.send(Msg::Preview { key: t.key.clone(), text }).is_err() {
+                    break;
+                }
+            }
+            last_target = target;
+            last_preview = Some(Instant::now());
+        }
+        thread::sleep(Duration::from_millis(60));
+    }
+}
+
+fn usage_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
+    while !shared.quit.load(Relaxed) {
+        if !shared.paused.load(Relaxed) {
+            let force = shared.refresh_usage.swap(false, Relaxed);
+            if tx.send(Msg::Usage(usage::current(&cfg, force))).is_err() {
+                break;
+            }
+        }
+        for _ in 0..50 {
+            if shared.quit.load(Relaxed) || shared.refresh_usage.load(Relaxed) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+enum Action {
+    Close(String),
+    TakeOver(String),
+}
+
+enum InputAction {
+    Send(String),
+    Rename(String),
+}
+
+enum Mode {
+    Normal,
+    Help,
+    Confirm { text: String, yes: bool, action: Action },
+    Input { title: String, buf: String, action: InputAction },
+    New(Box<NewForm>),
+}
+
+const STARTS: [&str; 3] = ["new conversation", "continue the latest", "pick a conversation"];
+const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+const FIELDS: usize = 6;
+
+/// The new-session dialog.
+struct NewForm {
+    dir: String,
+    candidates: Vec<PathBuf>,
+    suggestions: Vec<PathBuf>,
+    picked: Option<usize>,
+    field: usize,
+    start: usize,
+    models: Vec<String>,
+    model: usize,
+    effort: usize,
+    name: String,
+    open: bool,
+}
+
+impl NewForm {
+    fn new(cfg: &Config) -> Self {
+        let mut models = vec!["default".to_string()];
+        models.extend(cfg.models.iter().cloned());
+        let mut form = NewForm {
+            dir: String::new(),
+            candidates: projects::candidates(cfg),
+            suggestions: Vec::new(),
+            picked: None,
+            field: 0,
+            start: 0,
+            models,
+            model: 0,
+            effort: 0,
+            name: String::new(),
+            open: true,
+        };
+        form.suggest();
+        form
+    }
+
+    fn suggest(&mut self) {
+        let input = self.dir.trim();
+        let mut out: Vec<PathBuf> = Vec::new();
+        if input.starts_with(['/', '~', '.']) {
+            let path = config::expand(input);
+            let (parent, prefix) = if input.ends_with('/') {
+                (path.clone(), String::new())
+            } else {
+                (
+                    path.parent().unwrap_or(Path::new("/")).to_path_buf(),
+                    path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(),
+                )
+            };
+            if let Ok(entries) = fs::read_dir(&parent) {
+                let mut children: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .filter(|p| {
+                        let name =
+                            p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        name.starts_with(&prefix) && (prefix.starts_with('.') || !name.starts_with('.'))
+                    })
+                    .collect();
+                children.sort();
+                out.extend(children);
+            }
+        }
+        let lower = input.to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        for dir in &self.candidates {
+            let text = config::tilde(&dir.to_string_lossy()).to_lowercase();
+            if words.iter().all(|w| text.contains(w)) && !out.contains(dir) {
+                out.push(dir.clone());
+            }
+        }
+        out.truncate(200);
+        self.suggestions = out;
+        self.picked = None;
+    }
+
+    /// The directory the form currently points at.
+    fn directory(&self) -> Option<PathBuf> {
+        if let Some(i) = self.picked {
+            return self.suggestions.get(i).cloned();
+        }
+        let typed = config::expand(self.dir.trim());
+        if !self.dir.trim().is_empty() && typed.is_dir() {
+            return Some(typed.canonicalize().unwrap_or(typed));
+        }
+        self.suggestions.first().cloned()
+    }
+
+    fn cycle(&mut self, forward: bool) {
+        let step = |value: &mut usize, len: usize| {
+            *value = if forward { (*value + 1) % len } else { (*value + len - 1) % len };
+        };
+        match self.field {
+            1 => step(&mut self.start, STARTS.len()),
+            2 => step(&mut self.model, self.models.len()),
+            3 => step(&mut self.effort, EFFORTS.len()),
+            5 => self.open = !self.open,
+            _ => {}
+        }
+    }
+}
+
+struct App {
+    cfg: Config,
+    state: State,
+    exe: PathBuf,
+    shared: Arc<Shared>,
+    sessions: Vec<Session>,
+    loaded: bool,
+    selected: usize,
+    usage: Usage,
+    preview: Option<(String, Vec<Line<'static>>)>,
+    show_preview: bool,
+    mode: Mode,
+    flash: Option<(String, bool, Instant)>,
+    last_status: HashMap<String, String>,
+    /// Sessions that finished working since they were last looked at.
+    attention: HashSet<String>,
+    /// Session to move the selection to once it shows up in the list.
+    pending_select: Option<String>,
+    /// Start of the dashboard, the clock of the working animation.
+    started: Instant,
+    quit: bool,
+    /// The terminal was already given back (quit from inside a session).
+    left_screen: bool,
+}
+
+impl App {
+    fn current(&self) -> Option<&Session> {
+        self.sessions.get(self.selected)
+    }
+
+    fn info(&mut self, text: impl Into<String>) {
+        self.flash = Some((text.into(), false, Instant::now()));
+    }
+
+    fn error(&mut self, text: impl ToString) {
+        self.flash = Some((text.to_string(), true, Instant::now()));
+    }
+
+    fn set_sessions(&mut self, mut list: Vec<Session>) {
+        sessions::sort(&mut list, &self.cfg, &self.state);
+        let mut key = self.current().map(|s| s.key.clone());
+        if let Some(wanted) = &self.pending_select {
+            if list.iter().any(|s| s.key == *wanted) {
+                key = self.pending_select.take();
+            }
+        }
+        for session in &list {
+            let status = session.status().to_string();
+            let was_busy = self.last_status.get(&session.key).is_some_and(|s| s == "busy");
+            if was_busy && status != "busy" {
+                self.attention.insert(session.key.clone());
+            }
+            self.last_status.insert(session.key.clone(), status);
+        }
+        self.last_status.retain(|k, _| list.iter().any(|s| s.key == *k));
+        self.attention.retain(|k| list.iter().any(|s| s.key == *k));
+        self.sessions = list;
+        self.loaded = true;
+        if let Some(i) = key.and_then(|k| self.sessions.iter().position(|s| s.key == k)) {
+            self.selected = i;
+        }
+        self.select(self.selected as isize);
+    }
+
+    fn select(&mut self, index: isize) {
+        let max = self.sessions.len().saturating_sub(1) as isize;
+        self.selected = index.clamp(0, max) as usize;
+        let target = self.current().and_then(|s| {
+            let (tmux, _, pane) = s.tmux(&self.cfg)?;
+            Some(PreviewTarget { key: s.key.clone(), tmux, pane: pane.to_string() })
+        });
+        *self.shared.target.lock().unwrap() = target;
+    }
+
+    /// Size a session gets when entered: the terminal minus the bar and its rule.
+    fn session_size(&self) -> Option<(u16, u16)> {
+        let (w, h) = terminal::size().ok()?;
+        Some((w, h.saturating_sub(2 * self.cfg.status_bar as u16).max(2)))
+    }
+
+    /// Hand the terminal to tmux until the user comes back from the sessions.
+    fn enter(&mut self, term: &mut DefaultTerminal, key: &str) {
+        self.attention.remove(key);
+        self.shared.paused.store(true, Relaxed);
+        leave_screen();
+        let result = ops::open(&self.cfg, &self.state, &self.exe, key);
+        if matches!(result, Ok((ops::Left::Quit, _))) {
+            // Asked from inside a session: leave the manager, keep the sessions.
+            self.quit = true;
+            self.left_screen = true;
+            return;
+        }
+        *term = enter_screen();
+        self.shared.paused.store(false, Relaxed);
+        self.shared.refresh.store(true, Relaxed);
+        self.shared.refresh_usage.store(true, Relaxed);
+        match result {
+            Ok((left, last)) => {
+                if left == ops::Left::Ended {
+                    self.info("the session has ended");
+                }
+                self.attention.remove(&last);
+                if let Some(i) = self.sessions.iter().position(|s| s.key == last) {
+                    self.select(i as isize);
+                }
+                self.pending_select = Some(last);
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn enter_index(&mut self, term: &mut DefaultTerminal, index: usize) {
+        let Some(session) = self.sessions.get(index) else { return };
+        self.selected = index;
+        if session.tmux(&self.cfg).is_none() {
+            self.error("this session runs in another terminal: press t to take it over");
+            return;
+        }
+        let key = session.key.clone();
+        self.enter(term, &key);
+    }
+
+    fn enter_manager(&mut self, term: &mut DefaultTerminal) {
+        let found = self.sessions.iter().position(|s| s.is_manager(&self.cfg, &self.state));
+        if let Some(index) = found {
+            return self.enter_index(term, index);
+        }
+        match ops::start_manager(&self.cfg, &self.state, &self.exe, self.session_size()) {
+            Ok(name) => self.enter(term, &format!("managed:{name}")),
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn toggle_manager(&mut self) {
+        let Some(session) = self.current() else { return };
+        let (name, cwd) = (session.name.clone(), session.cwd.clone());
+        let id = session.live.as_ref().map(|l| l.session_id.clone());
+        if session.is_manager(&self.cfg, &self.state) {
+            self.state.manager_session_id = None;
+            self.state.manager_cwd = None;
+            if self.cfg.manager.cwd.is_some() {
+                self.info("manager reset to the one in the configuration file");
+            } else {
+                self.info(format!("{name} is no longer the manager"));
+            }
+        } else {
+            self.state.manager_session_id = id;
+            self.state.manager_cwd = Some(cwd);
+            self.info(format!("{name} is now the manager"));
+        }
+        if let Err(e) = self.state.save() {
+            self.error(e);
+        }
+        let list = std::mem::take(&mut self.sessions);
+        self.set_sessions(list);
+    }
+
+    fn run_action(&mut self, action: Action) {
+        let key = match &action {
+            Action::Close(key) | Action::TakeOver(key) => key.clone(),
+        };
+        let Some(session) = self.sessions.iter().find(|s| s.key == key).cloned() else { return };
+        let result = match action {
+            Action::Close(_) => {
+                ops::close(&self.cfg, &session).map(|_| format!("closed {}", session.name))
+            }
+            Action::TakeOver(_) => {
+                ops::take_over(&self.cfg, &self.exe, &session, self.session_size()).map(|name| {
+                    self.pending_select = Some(format!("managed:{name}"));
+                    format!("{} now runs here as {name}", session.name)
+                })
+            }
+        };
+        match result {
+            Ok(text) => self.info(text),
+            Err(e) => self.error(e),
+        }
+        self.shared.refresh.store(true, Relaxed);
+    }
+
+    fn run_input(&mut self, action: InputAction, text: String) {
+        let (key, line) = match action {
+            InputAction::Send(key) => (key, text),
+            InputAction::Rename(key) => (key, format!("/rename {}", text.trim())),
+        };
+        if line.trim().is_empty() {
+            return;
+        }
+        let Some(session) = self.sessions.iter().find(|s| s.key == key) else { return };
+        let Some((tmux, _, pane)) = session.tmux(&self.cfg) else { return };
+        match tmux.send_text(pane, &line, true) {
+            Ok(()) => self.info(format!("sent to {}", session.name)),
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn submit_new(&mut self, term: &mut DefaultTerminal, form: &NewForm) -> bool {
+        let Some(cwd) = form.directory() else {
+            self.error("no such directory");
+            return false;
+        };
+        let choice = |list: &[String], i: usize| (i > 0).then(|| list[i].clone());
+        let efforts: Vec<String> = EFFORTS.iter().map(|e| e.to_string()).collect();
+        let options = StartOptions {
+            cwd,
+            name: Some(form.name.clone()).filter(|n| !n.trim().is_empty()),
+            start: [Start::New, Start::Continue, Start::Pick][form.start].clone(),
+            model: choice(&form.models, form.model),
+            effort: choice(&efforts, form.effort),
+            extra_args: Vec::new(),
+            size: self.session_size(),
+        };
+        match ops::start(&self.cfg, &self.exe, &options) {
+            Ok(name) => {
+                self.info(format!("started {name}"));
+                self.pending_select = Some(format!("managed:{name}"));
+                self.shared.refresh.store(true, Relaxed);
+                if form.open {
+                    self.enter(term, &format!("managed:{name}"));
+                }
+                true
+            }
+            Err(e) => {
+                self.error(e);
+                false
+            }
+        }
+    }
+
+    fn key_normal(&mut self, term: &mut DefaultTerminal, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('c') if ctrl => self.quit = true,
+            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('j') | KeyCode::Down => self.select(self.selected as isize + 1),
+            KeyCode::Char('k') | KeyCode::Up => self.select(self.selected as isize - 1),
+            KeyCode::Home => self.select(0),
+            KeyCode::End => self.select(isize::MAX),
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
+                self.enter_index(term, self.selected)
+            }
+            KeyCode::Char(c @ '1'..='9') => self.enter_index(term, c as usize - '1' as usize),
+            KeyCode::Char('n') => self.mode = Mode::New(Box::new(NewForm::new(&self.cfg))),
+            KeyCode::Char('g') => self.enter_manager(term),
+            KeyCode::Char('m') => self.toggle_manager(),
+            KeyCode::Char('p') => self.show_preview = !self.show_preview,
+            KeyCode::Char('u') => {
+                self.shared.refresh_usage.store(true, Relaxed);
+                self.info("reading usage");
+            }
+            KeyCode::Char('R') | KeyCode::F(5) => self.shared.refresh.store(true, Relaxed),
+            KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
+            KeyCode::Char('x') | KeyCode::Delete => {
+                let Some(s) = self.current() else { return };
+                let mut text = format!("Close {}?", s.name);
+                if s.status() == "busy" {
+                    text.push_str(" It is working right now.");
+                }
+                if s.is_manager(&self.cfg, &self.state) {
+                    text.push_str(" This is the manager session.");
+                }
+                if matches!(s.host, Host::Tmux { .. }) {
+                    text.push_str(" It was not started here.");
+                }
+                self.mode = Mode::Confirm { text, yes: true, action: Action::Close(s.key.clone()) };
+            }
+            KeyCode::Char('t') => {
+                let Some(s) = self.current() else { return };
+                if matches!(s.host, Host::Managed { .. }) {
+                    return self.info("already managed");
+                }
+                let mut text =
+                    format!("Take over {}? It is ended where it runs and resumed here.", s.name);
+                if s.status() == "busy" {
+                    text.push_str(" It is working right now and will be interrupted.");
+                }
+                self.mode = Mode::Confirm { text, yes: true, action: Action::TakeOver(s.key.clone()) };
+            }
+            KeyCode::Char(c @ ('i' | 'r')) => {
+                let Some(s) = self.current() else { return };
+                if s.tmux(&self.cfg).is_none() {
+                    return self.error("this session runs in another terminal");
+                }
+                let (title, action) = if c == 'i' {
+                    (format!("Send to {}", s.name), InputAction::Send(s.key.clone()))
+                } else {
+                    (format!("Rename {}", s.name), InputAction::Rename(s.key.clone()))
+                };
+                self.mode = Mode::Input { title, buf: String::new(), action };
+            }
+            _ => {}
+        }
+    }
+
+    fn key_new(&mut self, term: &mut DefaultTerminal, key: KeyEvent, mut form: Box<NewForm>) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let text_field = matches!(form.field, 0 | 4);
+        match key.code {
+            KeyCode::Esc => return,
+            KeyCode::Char('c') if ctrl => return,
+            KeyCode::Enter => {
+                if self.submit_new(term, &form) {
+                    return;
+                }
+            }
+            KeyCode::Tab => form.field = (form.field + 1) % FIELDS,
+            KeyCode::BackTab => form.field = (form.field + FIELDS - 1) % FIELDS,
+            KeyCode::Down if form.field == 0 && !form.suggestions.is_empty() => {
+                let last = form.suggestions.len() - 1;
+                form.picked = Some(form.picked.map_or(0, |i| (i + 1).min(last)));
+            }
+            KeyCode::Up if form.field == 0 => {
+                form.picked = form.picked.and_then(|i| i.checked_sub(1));
+            }
+            KeyCode::Down => form.field = (form.field + 1) % FIELDS,
+            KeyCode::Up => form.field = (form.field + FIELDS - 1) % FIELDS,
+            // Take the suggestion into the field, to continue into its subdirectories.
+            KeyCode::Right if form.field == 0 => {
+                if let Some(dir) = form.picked.map_or(form.suggestions.first(), |i| form.suggestions.get(i)) {
+                    form.dir = format!("{}/", config::tilde(&dir.to_string_lossy()));
+                    form.suggest();
+                }
+            }
+            KeyCode::Left | KeyCode::Right => form.cycle(key.code == KeyCode::Right),
+            KeyCode::Char(' ') if !text_field => form.cycle(true),
+            KeyCode::Char('u') if ctrl && text_field => {
+                if form.field == 0 {
+                    form.dir.clear();
+                    form.suggest();
+                } else {
+                    form.name.clear();
+                }
+            }
+            KeyCode::Char('w') if ctrl && form.field == 0 => {
+                let trimmed = form.dir.trim_end_matches('/');
+                form.dir = trimmed.rfind('/').map_or(String::new(), |i| trimmed[..=i].to_string());
+                form.suggest();
+            }
+            KeyCode::Char(c) if !ctrl && form.field == 0 => {
+                form.dir.push(c);
+                form.suggest();
+            }
+            KeyCode::Backspace if form.field == 0 => {
+                form.dir.pop();
+                form.suggest();
+            }
+            KeyCode::Char(c) if !ctrl && form.field == 4 => form.name.push(c),
+            KeyCode::Backspace if form.field == 4 => {
+                form.name.pop();
+            }
+            _ => {}
+        }
+        self.mode = Mode::New(form);
+    }
+
+    fn key(&mut self, term: &mut DefaultTerminal, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Normal => self.key_normal(term, key),
+            Mode::Help => {}
+            Mode::Confirm { text, yes, action } => match key.code {
+                KeyCode::Char('y' | 'Y' | '1') => self.run_action(action),
+                KeyCode::Enter if yes => self.run_action(action),
+                KeyCode::Enter | KeyCode::Char('n' | 'N' | 'q' | '2') | KeyCode::Esc => {}
+                KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'k') => {
+                    self.mode = Mode::Confirm { text, yes: !yes, action }
+                }
+                _ => self.mode = Mode::Confirm { text, yes, action },
+            },
+            Mode::Input { title, mut buf, action } => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Char('c') if ctrl => {}
+                KeyCode::Enter => self.run_input(action, buf),
+                code => {
+                    match code {
+                        KeyCode::Char('u') if ctrl => buf.clear(),
+                        KeyCode::Char(c) if !ctrl => buf.push(c),
+                        KeyCode::Backspace => {
+                            buf.pop();
+                        }
+                        _ => {}
+                    }
+                    self.mode = Mode::Input { title, buf, action };
+                }
+            },
+            Mode::New(form) => self.key_new(term, key, form),
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        let text = text.replace(['\n', '\r'], " ");
+        match &mut self.mode {
+            Mode::Input { buf, .. } => buf.push_str(&text),
+            Mode::New(form) if form.field == 0 => {
+                form.dir.push_str(text.trim());
+                form.suggest();
+            }
+            Mode::New(form) if form.field == 4 => form.name.push_str(&text),
+            _ => {}
+        }
+    }
+
+    fn receive(&mut self, msg: Msg) {
+        match msg {
+            Msg::Sessions(list) => self.set_sessions(list),
+            Msg::Usage(usage) => self.usage = usage,
+            Msg::Preview { key, text } => self.preview = Some((key, ansi::parse(&text))),
+        }
+    }
+
+    fn main_loop(&mut self, term: &mut DefaultTerminal, rx: &Receiver<Msg>) -> Result<()> {
+        while !self.quit {
+            while let Ok(msg) = rx.try_recv() {
+                self.receive(msg);
+            }
+            if self.flash.as_ref().is_some_and(|f| f.2.elapsed() > Duration::from_secs(6)) {
+                self.flash = None;
+            }
+            term.draw(|frame| ui::draw(frame, self))?;
+            if !event::poll(Duration::from_millis(100))? {
+                continue;
+            }
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => self.key(term, key),
+                Event::Paste(text) => self.paste(&text),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn enter_screen() -> DefaultTerminal {
+    let mut term = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = term.clear();
+    term
+}
+
+fn leave_screen() {
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    ratatui::restore();
+}
+
+pub fn run(cfg: Config) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let tmux = Tmux::managed(&cfg);
+    if tmux.running() {
+        tmux.configure(&cfg, &exe)?;
+    }
+    let shared = Arc::new(Shared::default());
+    let (tx, rx) = mpsc::channel();
+    {
+        let (cfg, shared, tx) = (cfg.clone(), shared.clone(), tx.clone());
+        thread::spawn(move || session_worker(cfg, shared, tx));
+    }
+    {
+        let (cfg, shared) = (cfg.clone(), shared.clone());
+        thread::spawn(move || usage_worker(cfg, shared, tx));
+    }
+    let mut app = App {
+        cfg,
+        state: State::load(),
+        exe,
+        shared: shared.clone(),
+        sessions: Vec::new(),
+        loaded: false,
+        selected: 0,
+        usage: Usage::default(),
+        preview: None,
+        show_preview: true,
+        mode: Mode::Normal,
+        flash: None,
+        last_status: HashMap::new(),
+        attention: HashSet::new(),
+        pending_select: None,
+        started: Instant::now(),
+        quit: false,
+        left_screen: false,
+    };
+    let mut term = enter_screen();
+    let result = app.main_loop(&mut term, &rx);
+    if !app.left_screen {
+        leave_screen();
+    }
+    shared.quit.store(true, Relaxed);
+    // Quitting never ends a session: say so, and how to get back.
+    let running = Tmux::managed(&app.cfg).session_names().len();
+    if result.is_ok() && running > 0 {
+        let plural = if running == 1 { "session keeps" } else { "sessions keep" };
+        println!("cc-manager: {running} {plural} running. Run cc-manager again to return.");
+    }
+    result
+}

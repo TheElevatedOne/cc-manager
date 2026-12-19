@@ -1,0 +1,97 @@
+# Print an optspec for argparse to handle cmd's options that are independent of any subcommand.
+function __fish_cc_manager_global_optspecs
+    string join \n config= h/help V/version
+end
+
+function __fish_cc_manager_needs_command
+    # Figure out if the current invocation already has a command.
+    set -l cmd (commandline -opc)
+    set -e cmd[1]
+    argparse -s (__fish_cc_manager_global_optspecs) -- $cmd 2>/dev/null
+    or return
+    if set -q argv[1]
+        # Also print the command, so this can be used to figure out what it is.
+        echo $argv[1]
+        return 1
+    end
+    return 0
+end
+
+function __fish_cc_manager_using_subcommand
+    set -l cmd (__fish_cc_manager_needs_command)
+    test -z "$cmd"
+    and return 1
+    contains -- $cmd[1] $argv
+end
+
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -s V -l version -d 'Print version'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "list" -d 'List the running sessions'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "ls" -d 'List the running sessions'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "new" -d 'Start a session in a directory or a known project'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "attach" -d 'Open a session in this terminal'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "a" -d 'Open a session in this terminal'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "close" -d 'Close a session; its conversation stays on disk'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "send" -d 'Type a prompt into a session'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "peek" -d 'Print the screen of a session'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "manager" -d 'Show the manager session, or make a session the manager'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "usage" -d 'Show the usage limits of the account'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "status-line" -d 'Print the session tabs for the tmux status bar'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "completions" -d 'Print a shell completion script'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand list" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand list" -l json -d 'Print JSON'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand list" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand ls" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand ls" -l json -d 'Print JSON'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand ls" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s n -l name -d 'Name of the session' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s r -l resume -d 'Resume a conversation by id; without an id Claude Code shows its picker' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s m -l model -d 'Model of the session' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s e -l effort -d 'Effort of the session' -r -f -a "low\t''
+medium\t''
+high\t''
+xhigh\t''
+max\t''"
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s c -l continue -d 'Continue the latest conversation of the directory'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s a -l attach -d 'Open the session after starting it'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -l manager -d 'Make the session the manager'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand attach" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand attach" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand a" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand a" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand close" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand close" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand send" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand send" -l no-enter -d 'Type the text but do not submit it'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand send" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -s l -l lines -d 'Number of lines from the bottom of the screen' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager" -l clear -d 'No session is the manager'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l json -d 'Print JSON'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l refresh -d 'Ask the server now instead of using recent numbers'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l tmux -d 'Format for the tmux status bar'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l current -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand completions" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand completions" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "list" -d 'List the running sessions'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "new" -d 'Start a session in a directory or a known project'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "attach" -d 'Open a session in this terminal'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "close" -d 'Close a session; its conversation stays on disk'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "send" -d 'Type a prompt into a session'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "peek" -d 'Print the screen of a session'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "manager" -d 'Show the manager session, or make a session the manager'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "usage" -d 'Show the usage limits of the account'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "status-line" -d 'Print the session tabs for the tmux status bar'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "completions" -d 'Print a shell completion script'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close send peek manager usage status-line completions help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'

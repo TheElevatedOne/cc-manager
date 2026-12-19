@@ -1,0 +1,387 @@
+//! CC Manager: one terminal for all Claude Code sessions.
+
+mod fmt;
+mod tui;
+
+use anyhow::{Result, bail};
+use cc_manager_core::{
+    claude,
+    config::{self, Config, State},
+    ops::{self, Start, StartOptions},
+    projects,
+    sessions::{self, Session, StatsCache},
+    tmux::Tmux,
+    usage::{self, Meter},
+};
+use clap::{CommandFactory, Parser, Subcommand};
+use serde_json::json;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "cc-manager", version, about, long_about = None)]
+#[command(after_help = "Without a command the dashboard opens.")]
+struct Cli {
+    /// Configuration file
+    #[arg(long, global = true, value_name = "FILE", env = "CC_MANAGER_CONFIG", value_hint = clap::ValueHint::FilePath)]
+    config: Option<std::path::PathBuf>,
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List the running sessions
+    #[command(visible_alias = "ls")]
+    List {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a session in a directory or a known project
+    New {
+        /// Directory or project name (default: the current directory)
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        dir: Option<String>,
+        /// Name of the session
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Continue the latest conversation of the directory
+        #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
+        cont: bool,
+        /// Resume a conversation by id; without an id Claude Code shows its picker
+        #[arg(short, long, value_name = "ID", num_args = 0..=1, default_missing_value = "")]
+        resume: Option<String>,
+        /// Model of the session
+        #[arg(short, long)]
+        model: Option<String>,
+        /// Effort of the session
+        #[arg(short, long, value_parser = ["low", "medium", "high", "xhigh", "max"])]
+        effort: Option<String>,
+        /// Open the session after starting it
+        #[arg(short, long)]
+        attach: bool,
+        /// Make the session the manager
+        #[arg(long)]
+        manager: bool,
+        /// Further arguments for claude, after `--`
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Open a session in this terminal
+    #[command(visible_alias = "a")]
+    Attach { session: String },
+    /// Close a session; its conversation stays on disk
+    Close { session: String },
+    /// Type a prompt into a session
+    Send {
+        session: String,
+        /// The text to send
+        #[arg(required = true)]
+        text: Vec<String>,
+        /// Type the text but do not submit it
+        #[arg(long)]
+        no_enter: bool,
+    },
+    /// Print the screen of a session
+    Peek {
+        session: String,
+        /// Number of lines from the bottom of the screen
+        #[arg(short, long, default_value_t = 40)]
+        lines: usize,
+    },
+    /// Show the manager session, or make a session the manager
+    Manager {
+        session: Option<String>,
+        /// No session is the manager
+        #[arg(long, conflicts_with = "session")]
+        clear: bool,
+    },
+    /// Show the usage limits of the account
+    Usage {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+        /// Ask the server now instead of using recent numbers
+        #[arg(long)]
+        refresh: bool,
+        /// Format for the tmux status bar
+        #[arg(long, hide = true)]
+        tmux: bool,
+    },
+    /// Print the session tabs for the tmux status bar
+    #[command(hide = true)]
+    StatusLine {
+        /// Socket of the tmux server the bar belongs to
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
+        #[arg(long, default_value = "")]
+        current: String,
+    },
+    /// Print a shell completion script
+    Completions { shell: clap_complete::Shell },
+}
+
+fn load_sessions(cfg: &Config, with_stats: bool) -> Vec<Session> {
+    let mut list = sessions::discover(cfg);
+    if with_stats {
+        StatsCache::default().fill(&mut list);
+    }
+    sessions::sort(&mut list, cfg, &State::load());
+    list
+}
+
+fn list(cfg: &Config, as_json: bool) -> Result<()> {
+    let state = State::load();
+    let list = load_sessions(cfg, true);
+    if as_json {
+        let items: Vec<_> = list
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "status": s.status(),
+                    "cwd": s.cwd,
+                    "host": s.host_label(),
+                    "tmux": s.tmux_session(),
+                    "manager": s.is_manager(cfg, &state),
+                    "pid": s.live.as_ref().map(|l| l.pid),
+                    "session_id": s.live.as_ref().map(|l| l.session_id.clone()),
+                    "model": s.stats.model,
+                    "effort": s.stats.effort,
+                    "context_tokens": s.stats.context,
+                    "tokens": s.stats.total(),
+                    "stats": s.stats,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items)?);
+        return Ok(());
+    }
+    let rows: Vec<[String; 8]> = list
+        .iter()
+        .map(|s| {
+            let star = if s.is_manager(cfg, &state) { "*" } else { "" };
+            [
+                format!("{}{star}", s.name),
+                s.status().to_string(),
+                s.stats.model.as_deref().map(claude::model_name).unwrap_or_default(),
+                s.stats.effort.clone().unwrap_or_default(),
+                fmt::tokens(s.stats.context),
+                fmt::tokens(s.stats.total()),
+                s.tmux_session().map_or(s.host_label().to_string(), |t| format!("{}:{t}", s.host_label())),
+                config::tilde(&s.cwd),
+            ]
+        })
+        .collect();
+    let head = ["NAME", "STATUS", "MODEL", "EFFORT", "CONTEXT", "TOKENS", "HOST", "DIRECTORY"];
+    let width = |i: usize| {
+        rows.iter().map(|r| r[i].chars().count()).chain([head[i].len()]).max().unwrap_or(0)
+    };
+    let widths: Vec<usize> = (0..8).map(width).collect();
+    let print = |cells: Vec<&str>| {
+        let line: Vec<String> =
+            cells.iter().enumerate().map(|(i, c)| format!("{c:<w$}", w = widths[i])).collect();
+        println!("{}", line.join("  ").trim_end());
+    };
+    print(head.to_vec());
+    for row in &rows {
+        print(row.iter().map(String::as_str).collect());
+    }
+    Ok(())
+}
+
+fn attach(cfg: &Config, key: &str) -> Result<()> {
+    let (left, _) = ops::open(cfg, &State::load(), &std::env::current_exe()?, key)?;
+    if left == ops::Left::Ended {
+        bail!("the session has ended");
+    }
+    Ok(())
+}
+
+fn meter_text(label: &str, meter: Option<Meter>) -> String {
+    match meter {
+        Some(m) => {
+            let reset = m
+                .resets_at
+                .filter(|r| *r > cc_manager_core::now())
+                .map(|r| format!(", resets {}", fmt::reset(r)))
+                .unwrap_or_default();
+            format!("{label}: {:.0}%{reset}", m.current())
+        }
+        None => format!("{label}: n/a"),
+    }
+}
+
+/// tmux style markup colouring a percentage by how close the limit is.
+fn tmux_meter(label: &str, meter: Option<Meter>) -> Option<String> {
+    let percent = meter?.current();
+    let colour = match percent {
+        p if p >= 90.0 => "red",
+        p if p >= 75.0 => "yellow",
+        _ => "green",
+    };
+    Some(format!("#[dim]{label} #[nodim fg={colour}]{percent:.0}%#[default]"))
+}
+
+fn usage_command(cfg: &Config, as_json: bool, refresh: bool, tmux: bool) -> Result<()> {
+    let usage = usage::current(cfg, refresh);
+    if tmux {
+        let meters: Vec<String> =
+            [tmux_meter("session", usage.five_hour), tmux_meter("week", usage.seven_day)].into_iter().flatten().collect();
+        print!("{}", meters.join("#[dim] · #[default]"));
+    } else if as_json {
+        println!("{}", serde_json::to_string_pretty(&usage)?);
+    } else {
+        println!("{}", meter_text("Session (5 h)", usage.five_hour));
+        println!("{}", meter_text("Week", usage.seven_day));
+        for (name, meter) in &usage.other {
+            println!("{}", meter_text(&name.replace('_', " "), Some(*meter)));
+        }
+        if usage.read_at > 0 {
+            println!("Read {} from {}", fmt::since(usage.read_at), usage.source);
+        }
+        if let Some(error) = &usage.error {
+            eprintln!("usage endpoint: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// The left side of the tmux status bar: one tab per managed session.
+fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
+    let own = Tmux::managed(cfg).socket_path();
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or(p.to_path_buf());
+    let wanted = real(socket.unwrap_or(&own));
+    // Every session that can be opened, in the order the next / previous keys follow.
+    let mut list = sessions::discover(cfg);
+    sessions::sort(&mut list, cfg, &State::load());
+    list.retain(|s| s.tmux(cfg).is_some());
+    let here = |s: &Session| match &s.host {
+        sessions::Host::Managed { session, .. } => real(&own) == wanted && session == current,
+        sessions::Host::Tmux { socket, session, .. } => real(socket) == wanted && session == current,
+        sessions::Host::External => false,
+    };
+    let accent = cfg.tmux_accent();
+    let mut out = format!("#[fg={accent} bold] ✻ CC Manager #[default] ");
+    for session in &list {
+        let name = session.name.replace('#', "");
+        let glyph = match session.status() {
+            "busy" => format!("#[fg={accent}]✻"),
+            "idle" => "#[fg=green]●".to_string(),
+            "shell" => "#[fg=magenta]!".to_string(),
+            "starting" => "#[dim]·".to_string(),
+            _ => "#[fg=yellow]●".to_string(),
+        };
+        if here(session) {
+            out.push_str(&format!("#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default]   "));
+        } else {
+            out.push_str(&format!("  {glyph}#[default dim] {name}#[default]   "));
+        }
+    }
+    print!("{out}");
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let cfg = Config::load(cli.config.as_deref())?;
+    let exe = std::env::current_exe()?;
+    let Some(command) = cli.command else { return tui::run(cfg) };
+    match command {
+        Cmd::List { json } => list(&cfg, json),
+        Cmd::New { dir, name, cont, resume, model, effort, attach: open, manager, args } => {
+            let cwd = match dir {
+                Some(dir) => projects::resolve(&cfg, &dir)?,
+                None => std::env::current_dir()?,
+            };
+            let start = match resume {
+                _ if cont => Start::Continue,
+                Some(id) if id.is_empty() => Start::Pick,
+                Some(id) => Start::Resume(id),
+                None => Start::New,
+            };
+            let options = StartOptions { cwd: cwd.clone(), name, start, model, effort, extra_args: args, size: None };
+            let session = ops::start(&cfg, &exe, &options)?;
+            if manager {
+                let mut state = State::load();
+                state.manager_session_id = None;
+                state.manager_cwd = Some(cwd.to_string_lossy().into_owned());
+                state.save()?;
+            }
+            println!("{session}\t{}", cwd.display());
+            if open {
+                attach(&cfg, &format!("managed:{session}"))?;
+            }
+            Ok(())
+        }
+        Cmd::Attach { session } => {
+            let list = load_sessions(&cfg, false);
+            attach(&cfg, &sessions::find(&list, &session)?.key)
+        }
+        Cmd::Close { session } => {
+            let list = load_sessions(&cfg, false);
+            let found = sessions::find(&list, &session)?;
+            ops::close(&cfg, found)?;
+            println!("closed {}", found.name);
+            Ok(())
+        }
+        Cmd::Send { session, text, no_enter } => {
+            let list = load_sessions(&cfg, false);
+            let found = sessions::find(&list, &session)?;
+            let Some((tmux, _, pane)) = found.tmux(&cfg) else {
+                bail!("{} runs in another terminal, not in tmux", found.name)
+            };
+            tmux.send_text(pane, &text.join(" "), !no_enter)
+        }
+        Cmd::Peek { session, lines } => {
+            let list = load_sessions(&cfg, false);
+            let found = sessions::find(&list, &session)?;
+            let Some((tmux, _, pane)) = found.tmux(&cfg) else {
+                bail!("{} runs in another terminal, not in tmux", found.name)
+            };
+            let screen = tmux.capture(pane, false)?;
+            let all: Vec<&str> = screen.trim_end().lines().collect();
+            println!("{}", all[all.len().saturating_sub(lines)..].join("\n"));
+            Ok(())
+        }
+        Cmd::Manager { session, clear } => {
+            let mut state = State::load();
+            let list = load_sessions(&cfg, false);
+            if clear {
+                state.manager_session_id = None;
+                state.manager_cwd = None;
+                state.save()?;
+            } else if let Some(query) = session {
+                let found = sessions::find(&list, &query)?;
+                state.manager_session_id = found.live.as_ref().map(|l| l.session_id.clone());
+                state.manager_cwd = Some(found.cwd.clone());
+                state.save()?;
+            }
+            match list.iter().find(|s| s.is_manager(&cfg, &state)) {
+                Some(s) => println!("{}\t{}\t{}", s.name, s.status(), s.cwd),
+                None => match state.manager_dir(&cfg) {
+                    Some(dir) => println!("not running\t{}", dir.display()),
+                    None => println!("no manager session"),
+                },
+            }
+            Ok(())
+        }
+        Cmd::Usage { json, refresh, tmux } => usage_command(&cfg, json, refresh, tmux),
+        Cmd::StatusLine { socket, current } => {
+            status_line(&cfg, socket.as_deref(), &current);
+            Ok(())
+        }
+        Cmd::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "cc-manager", &mut std::io::stdout());
+            Ok(())
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("cc-manager: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
