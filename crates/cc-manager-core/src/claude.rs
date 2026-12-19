@@ -45,16 +45,24 @@ fn proc_start(pid: u32) -> Option<String> {
 /// Interactive Claude Code sessions that are running right now.
 pub fn live_sessions() -> Vec<LiveSession> {
     let mut out = Vec::new();
-    let Ok(dir) = fs::read_dir(claude_dir().join("sessions")) else { return out };
+    let Ok(dir) = fs::read_dir(claude_dir().join("sessions")) else {
+        return out;
+    };
     for entry in dir.flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "json") {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else { continue };
-        let Ok(session) = serde_json::from_str::<LiveSession>(&text) else { continue };
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(session) = serde_json::from_str::<LiveSession>(&text) else {
+            continue;
+        };
         // The file outlives a crashed process, and the pid may have been reused since.
-        let Some(start) = proc_start(session.pid) else { continue };
+        let Some(start) = proc_start(session.pid) else {
+            continue;
+        };
         if session.proc_start.as_ref().is_some_and(|s| *s != start) {
             continue;
         }
@@ -83,7 +91,9 @@ pub fn proc_tmux(pid: u32) -> Option<(PathBuf, String)> {
 
 /// Directory name Claude Code uses for a working directory under `projects/`.
 pub fn slug(cwd: &str) -> String {
-    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// Find the transcript of a session.
@@ -95,7 +105,11 @@ pub fn transcript_path(session_id: &str, cwd: &str) -> Option<PathBuf> {
         return Some(direct);
     }
     // The session may have been started in another directory.
-    fs::read_dir(projects).ok()?.flatten().map(|e| e.path().join(&file)).find(|p| p.is_file())
+    fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(&file))
+        .find(|p| p.is_file())
 }
 
 /// Numbers read from a transcript.
@@ -180,7 +194,9 @@ impl FileTracker {
     }
 
     fn update(&mut self) {
-        let Ok(mut file) = File::open(&self.path) else { return };
+        let Ok(mut file) = File::open(&self.path) else {
+            return;
+        };
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
         if len < self.offset {
             *self = FileTracker::new(self.path.clone());
@@ -205,15 +221,21 @@ impl FileTracker {
 
     fn ingest(&mut self, line: &[u8]) {
         // Cheap filter before parsing: transcripts hold many large non-message records.
-        let Ok(text) = std::str::from_utf8(line) else { return };
+        let Ok(text) = std::str::from_utf8(line) else {
+            return;
+        };
         if !text.contains("\"type\":\"assistant\"") {
             return;
         }
-        let Ok(record) = serde_json::from_str::<Record>(text) else { return };
+        let Ok(record) = serde_json::from_str::<Record>(text) else {
+            return;
+        };
         if record.kind != "assistant" {
             return;
         }
-        let Some(message) = record.message else { return };
+        let Some(message) = record.message else {
+            return;
+        };
         let Some(usage) = message.usage else { return };
         let new = [
             usage.input_tokens.unwrap_or(0),
@@ -221,7 +243,9 @@ impl FileTracker {
             usage.cache_creation_input_tokens.unwrap_or(0),
             usage.cache_read_input_tokens.unwrap_or(0),
         ];
-        let id = message.id.unwrap_or_else(|| format!("#{}", self.by_id.len()));
+        let id = message
+            .id
+            .unwrap_or_else(|| format!("#{}", self.by_id.len()));
         let old = self.by_id.insert(id, new).unwrap_or([0; 4]);
         for i in 0..4 {
             self.sums[i] = self.sums[i] + new[i] - old[i].min(self.sums[i]);
@@ -250,7 +274,10 @@ pub struct SessionTracker {
 
 impl SessionTracker {
     pub fn new(transcript: PathBuf) -> Self {
-        SessionTracker { main: FileTracker::new(transcript), subagents: HashMap::new() }
+        SessionTracker {
+            main: FileTracker::new(transcript),
+            subagents: HashMap::new(),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -262,7 +289,9 @@ impl SessionTracker {
         if let Ok(dir) = fs::read_dir(self.main.path.with_extension("").join("subagents")) {
             for path in dir.flatten().map(|e| e.path()) {
                 if path.extension().is_some_and(|e| e == "jsonl") {
-                    self.subagents.entry(path.clone()).or_insert_with(|| FileTracker::new(path));
+                    self.subagents
+                        .entry(path.clone())
+                        .or_insert_with(|| FileTracker::new(path));
                 }
             }
         }
@@ -319,4 +348,100 @@ pub fn model_name(id: &str) -> String {
         out = format!("{out} {}", version.join("."));
     }
     format!("{}{suffix}", out.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn assistant(id: &str, model: &str, effort: &str, usage: [u64; 4], sidechain: bool) -> String {
+        format!(
+            "{{\"type\":\"assistant\",\"isSidechain\":{sidechain},\"effort\":\"{effort}\",\"timestamp\":\"2026-12-19T10:00:00.000Z\",\"message\":{{\"id\":\"{id}\",\"model\":\"{model}\",\"usage\":{{\"input_tokens\":{},\"output_tokens\":{},\"cache_creation_input_tokens\":{},\"cache_read_input_tokens\":{}}}}}}}\n",
+            usage[0], usage[1], usage[2], usage[3]
+        )
+    }
+
+    #[test]
+    fn slug_replaces_everything_but_letters_and_digits() {
+        assert_eq!(slug("/home/me/.claude/a b_c"), "-home-me--claude-a-b-c");
+    }
+
+    #[test]
+    fn model_names_are_readable() {
+        assert_eq!(model_name("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_name("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+        assert_eq!(model_name("claude-fable-5-2[1m]"), "Fable 5.2[1m]");
+    }
+
+    #[test]
+    fn transcript_is_read_incrementally_and_responses_are_counted_once() {
+        let path =
+            std::env::temp_dir().join(format!("ccm-transcript-{}.jsonl", std::process::id()));
+        let mut file = File::create(&path).unwrap();
+        // The same response written twice, the second time with its final usage.
+        file.write_all(
+            assistant("a", "claude-opus-5-5", "high", [10, 1, 100, 1000], false).as_bytes(),
+        )
+        .unwrap();
+        file.write_all(
+            assistant("a", "claude-opus-5-5", "high", [10, 50, 100, 1000], false).as_bytes(),
+        )
+        .unwrap();
+        // A record that only quotes an assistant message must not count.
+        file.write_all(b"{\"type\":\"user\",\"text\":\"{\\\"type\\\":\\\"assistant\\\"}\"}\n")
+            .unwrap();
+        file.write_all(
+            b"{\"type\":\"assistant\",\"message\":{\"id\":\"e\",\"model\":\"<synthetic>\"}}\n",
+        )
+        .unwrap();
+        let mut tracker = SessionTracker::new(path.clone());
+        let stats = tracker.update();
+        assert_eq!(
+            (
+                stats.input,
+                stats.output,
+                stats.cache_write,
+                stats.cache_read
+            ),
+            (10, 50, 100, 1000)
+        );
+        assert_eq!(stats.total(), 160);
+        assert_eq!(stats.context, 1160);
+        assert_eq!(stats.responses, 1);
+        assert_eq!(stats.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(stats.effort.as_deref(), Some("high"));
+        assert!(stats.last_response.is_some());
+
+        // Appended later: a full record and one that is still being written.
+        file.write_all(
+            assistant("b", "claude-fable-5-2", "low", [5, 5, 0, 2000], false).as_bytes(),
+        )
+        .unwrap();
+        let partial = assistant("c", "claude-fable-5-2", "low", [900, 900, 900, 900], false);
+        file.write_all(partial.trim_end().as_bytes()).unwrap();
+        let stats = tracker.update();
+        assert_eq!((stats.input, stats.output), (15, 55));
+        assert_eq!(stats.context, 2010);
+        assert_eq!(stats.responses, 2);
+        assert_eq!(stats.model.as_deref(), Some("claude-fable-5-2"));
+        file.write_all(b"\n").unwrap();
+        assert_eq!(tracker.update().responses, 3);
+
+        // Subagent transcripts add to the sums but not to the context.
+        let subagents = path.with_extension("").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        fs::write(
+            subagents.join("agent-1.jsonl"),
+            assistant("s", "claude-haiku-5-5", "low", [1, 2, 3, 4], true),
+        )
+        .unwrap();
+        let stats = tracker.update();
+        assert_eq!(stats.subagents, 6);
+        assert_eq!(stats.input, 916);
+        assert_eq!(stats.context, 3600);
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir_all(path.with_extension("")).unwrap();
+    }
 }

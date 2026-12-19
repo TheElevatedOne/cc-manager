@@ -68,7 +68,9 @@ impl Default for Config {
             claude_bin: "claude".into(),
             default_args: Vec::new(),
             project_roots: Vec::new(),
-            models: ["fable", "opus", "sonnet", "haiku"].map(String::from).to_vec(),
+            models: ["fable", "opus", "sonnet", "haiku"]
+                .map(String::from)
+                .to_vec(),
             socket_name: "cc-manager".into(),
             detach_key: "C-q".into(),
             shell_key: "F2".into(),
@@ -144,15 +146,21 @@ pub fn tilde(path: &str) -> String {
 }
 
 pub fn config_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| expand("~/.config")).join("cc-manager/config.toml")
+    dirs::config_dir()
+        .unwrap_or_else(|| expand("~/.config"))
+        .join("cc-manager/config.toml")
 }
 
 pub fn state_dir() -> PathBuf {
-    dirs::state_dir().unwrap_or_else(|| expand("~/.local/state")).join("cc-manager")
+    dirs::state_dir()
+        .unwrap_or_else(|| expand("~/.local/state"))
+        .join("cc-manager")
 }
 
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(|| expand("~/.cache")).join("cc-manager")
+    dirs::cache_dir()
+        .unwrap_or_else(|| expand("~/.cache"))
+        .join("cc-manager")
 }
 
 /// What the manager remembers between runs.
@@ -180,6 +188,9 @@ impl State {
 
     /// Directory of the manager session: chosen in the dashboard, else from the config.
     pub fn manager_dir(&self, cfg: &Config) -> Option<PathBuf> {
-        self.manager_cwd.as_deref().or(cfg.manager.cwd.as_deref()).map(expand)
+        self.manager_cwd
+            .as_deref()
+            .or(cfg.manager.cwd.as_deref())
+            .map(expand)
     }
 }

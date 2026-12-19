@@ -1,7 +1,10 @@
 //! Directories a new session can be started in: where Claude Code has been used
 //! before, plus the configured project roots.
 
-use crate::{claude, config::{self, Config}};
+use crate::{
+    claude,
+    config::{self, Config},
+};
 use anyhow::{Result, bail};
 use std::{
     fs,
@@ -27,18 +30,22 @@ pub fn recent() -> Vec<PathBuf> {
         return Vec::new();
     };
     for project in projects.flatten() {
-        let Ok(files) = fs::read_dir(project.path()) else { continue };
+        let Ok(files) = fs::read_dir(project.path()) else {
+            continue;
+        };
         let newest = files
             .flatten()
             .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
             .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path())))
             .max();
-        let Some((modified, transcript)) = newest else { continue };
+        let Some((modified, transcript)) = newest else {
+            continue;
+        };
         if let Some(cwd) = transcript_cwd(&transcript).filter(|c| c.is_dir()) {
             found.push((modified, cwd));
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut out: Vec<PathBuf> = Vec::new();
     for (_, dir) in found {
         if !out.contains(&dir) {
@@ -57,13 +64,17 @@ fn expand_glob(pattern: &str) -> Vec<PathBuf> {
         let mut next = Vec::new();
         for dir in dirs {
             if part == "*" {
-                let Ok(entries) = fs::read_dir(&dir) else { continue };
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
                 let mut children: Vec<PathBuf> = entries
                     .flatten()
                     .map(|e| e.path())
                     .filter(|p| {
                         p.is_dir()
-                            && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                            && !p
+                                .file_name()
+                                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
                     })
                     .collect();
                 children.sort();
@@ -91,7 +102,10 @@ pub fn candidates(cfg: &Config) -> Vec<PathBuf> {
 }
 
 fn squash(text: &str) -> String {
-    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Turn what the user typed into a directory: a path, or the name of a known project
@@ -102,9 +116,14 @@ pub fn resolve(cfg: &Config, name: &str) -> Result<PathBuf> {
         return Ok(path.canonicalize().unwrap_or(path));
     }
     let all = candidates(cfg);
-    let base = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = |p: &PathBuf| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     let wanted = squash(name);
-    let tiers: [Box<dyn Fn(&PathBuf) -> bool>; 4] = [
+    type Tier<'a> = Box<dyn Fn(&PathBuf) -> bool + 'a>;
+    let tiers: [Tier; 4] = [
         Box::new(|p| base(p) == name || p.ends_with(name)),
         Box::new(|p| squash(&base(p)) == wanted),
         Box::new(|p| squash(&base(p)).contains(&wanted)),
@@ -122,4 +141,42 @@ pub fn resolve(cfg: &Config, name: &str) -> Result<PathBuf> {
         }
     }
     bail!("'{name}' is neither a directory nor a known project")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_expands_one_level_per_star() {
+        let root = std::env::temp_dir().join(format!("ccm-glob-{}", std::process::id()));
+        for dir in ["rust/alpha", "rust/beta", "cpp/gamma", "cpp/.hidden"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("rust/file"), "").unwrap();
+        let found = expand_glob(&format!("{}/*/*", root.display()));
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["gamma", "alpha", "beta"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn squash_ignores_case_and_punctuation() {
+        assert_eq!(squash("Claude-Code_Manager 2"), "claudecodemanager2");
+    }
+
+    #[test]
+    fn cwd_is_read_from_a_transcript() {
+        let file = std::env::temp_dir().join(format!("ccm-cwd-{}.jsonl", std::process::id()));
+        fs::write(
+            &file,
+            "{\"type\":\"mode\"}\n{\"type\":\"user\",\"cwd\":\"/tmp/a \\\"b\\\"\",\"x\":1}\n",
+        )
+        .unwrap();
+        assert_eq!(transcript_cwd(&file), Some(PathBuf::from("/tmp/a \"b\"")));
+        fs::remove_file(file).unwrap();
+    }
 }

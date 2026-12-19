@@ -1,0 +1,146 @@
+# Builds cc-manager on Arch Linux, lints it, runs the tests (one of them against a real tmux)
+# and drives the command line through a whole session: start, list, send, peek, close.
+# Pushing a tag such as 0.1.0 also publishes a GitHub release with the x86_64 tarball, which the
+# cc-manager-bin AUR package downloads. The release notes are the tag's section in CHANGELOG.md.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["[0-9]*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (Arch Linux x86_64)
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - name: Install dependencies
+        run: pacman -Syu --noconfirm --needed git rust tmux
+
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "$version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the version $version in Cargo.toml"
+            exit 1
+          fi
+          if ! grep -qx "## $version" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no \"## $version\" section"
+            exit 1
+          fi
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-arch-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build
+        run: make build
+
+      - name: Lint
+        run: |
+          # Arch has the newest toolchain: a new lint or format rule is a warning, not a failure.
+          cargo fmt --all --check || echo "::warning::cargo fmt would change files"
+          cargo clippy --workspace --all-targets --release --locked
+
+      - name: Test
+        run: |
+          tmux -V
+          make test
+          ./target/release/cc-manager --version
+          ./target/release/cc-manager --help >/dev/null
+          sh -n packaging/make-release-tarball.sh
+
+      - name: Completions are up to date
+        run: |
+          ./target/release/cc-manager completions bash | diff - completions/cc-manager.bash
+          ./target/release/cc-manager completions zsh | diff - completions/_cc-manager
+          ./target/release/cc-manager completions fish | diff - completions/cc-manager.fish
+
+      - name: Command line round trip
+        run: |
+          # No Claude Code here: `cat` stands in for it, so only the session handling is checked.
+          dir=$(mktemp -d)
+          export XDG_STATE_HOME="$dir/state"
+          printf 'claude_bin = "sh"\ndefault_args = ["-c", "cat"]\nsocket_name = "ci"\noauth_usage = false\n' > "$dir/config.toml"
+          ccm() { ./target/release/cc-manager --config "$dir/config.toml" "$@"; }
+          ccm list
+          ccm usage
+          ccm new "$dir" --name roundtrip
+          ccm list | grep -q "roundtrip.*managed:roundtrip"
+          ccm list --json | grep -q '"tmux": "roundtrip"'
+          ccm send roundtrip "hello from ci"
+          sleep 1
+          ccm peek roundtrip | grep -q "hello from ci"
+          ccm status-line --current roundtrip | grep -q roundtrip
+          ccm manager roundtrip | grep -q roundtrip
+          ccm manager --clear
+          ccm close roundtrip
+          ! ccm list | grep -q roundtrip
+          # A program that fails keeps its screen, marked as failed.
+          printf 'claude_bin = "sh"\ndefault_args = ["-c", "sleep 1; echo broken; exit 3"]\nsocket_name = "ci"\noauth_usage = false\n' > "$dir/config.toml"
+          ccm new "$dir" --name broken
+          sleep 2
+          ccm list | grep -q "broken.*failed"
+          ccm peek broken | grep -q broken
+          ccm close broken
+
+      - name: Package
+        run: packaging/make-release-tarball.sh "${{ steps.version.outputs.version }}" x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cc-manager-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc-manager-linux-x86_64
+          path: dist
+
+      - name: Release notes
+        run: |
+          # The lines between "## <tag>" and the next "## " heading.
+          awk -v v="$GITHUB_REF_NAME" '
+            /^## / { if (found) exit; if ($0 == "## " v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md has no \"## $GITHUB_REF_NAME\" section"
+            exit 1
+          fi
+          cat release-notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "CC Manager $GITHUB_REF_NAME" --notes-file release-notes.md
+          fi

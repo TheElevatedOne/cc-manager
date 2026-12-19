@@ -45,19 +45,27 @@ pub struct Pane {
     pub cwd: String,
     pub created: i64,
     pub attached: bool,
+    /// The program in the pane has exited with an error; its last output is still shown.
+    pub dead: bool,
 }
 
-const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_current_path}";
+const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_current_path}";
 
 impl Tmux {
     /// The server that hosts the sessions started by the manager.
     pub fn managed(cfg: &Config) -> Tmux {
         let conf = crate::config::state_dir().join(format!("tmux-{}.conf", cfg.socket_name));
-        Tmux { socket: Socket::Name(cfg.socket_name.clone()), conf: Some(conf) }
+        Tmux {
+            socket: Socket::Name(cfg.socket_name.clone()),
+            conf: Some(conf),
+        }
     }
 
     pub fn at(path: &Path) -> Tmux {
-        Tmux { socket: Socket::Path(path.to_path_buf()), conf: None }
+        Tmux {
+            socket: Socket::Path(path.to_path_buf()),
+            conf: None,
+        }
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -68,7 +76,9 @@ impl Tmux {
                     .filter(|d| !d.is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("/tmp"));
-                let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
+                let uid = std::fs::metadata("/proc/self")
+                    .map(|m| m.uid())
+                    .unwrap_or(0);
                 tmp.join(format!("tmux-{uid}")).join(name)
             }
         }
@@ -119,16 +129,19 @@ impl Tmux {
         if !self.socket_path().exists() {
             return Vec::new();
         }
-        let Ok(out) = self.run(["list-panes", "-a", "-F", PANE_FORMAT]) else { return Vec::new() };
+        let Ok(out) = self.run(["list-panes", "-a", "-F", PANE_FORMAT]) else {
+            return Vec::new();
+        };
         out.lines()
             .filter_map(|line| {
-                let mut f = line.splitn(6, '\t');
+                let mut f = line.splitn(7, '\t');
                 Some(Pane {
                     session: f.next()?.to_string(),
                     pane: f.next()?.to_string(),
-                    pid: f.next()?.parse().ok()?,
+                    pid: f.next()?.parse().unwrap_or(0),
                     created: f.next()?.parse().unwrap_or(0),
                     attached: f.next()? != "0",
+                    dead: f.next()? == "1",
                     cwd: f.next().unwrap_or("").to_string(),
                 })
             })
@@ -140,7 +153,13 @@ impl Tmux {
         let clean: String = wanted
             .trim()
             .chars()
-            .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '+') { c } else { '-' })
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, '-' | '_' | '+') {
+                    c
+                } else {
+                    '-'
+                }
+            })
             .collect();
         let clean = clean.trim_matches('-');
         let base = if clean.is_empty() { "session" } else { clean };
@@ -164,8 +183,9 @@ impl Tmux {
         size: Option<(u16, u16)>,
     ) -> Result<String> {
         let name = self.free_name(name);
-        let mut args: Vec<String> =
-            ["new-session", "-d", "-s", &name, "-c"].map(String::from).to_vec();
+        let mut args: Vec<String> = ["new-session", "-d", "-s", &name, "-c"]
+            .map(String::from)
+            .to_vec();
         args.push(cwd.to_string_lossy().into_owned());
         if let Some((w, h)) = size {
             args.extend(["-x".into(), w.to_string(), "-y".into(), h.to_string()]);
@@ -176,20 +196,43 @@ impl Tmux {
         args.push("--".into());
         args.extend(argv.iter().cloned());
         self.run(&args)?;
+        // Keep the screen of a program that fails, so its error can be read. A program
+        // that fails at once is gone before this, which is an error of its own.
+        let target = format!("={name}:");
+        if self
+            .run([
+                "set-option",
+                "-w",
+                "-t",
+                &target,
+                "remain-on-exit",
+                "failed",
+            ])
+            .is_err()
+        {
+            bail!("`{}` ended at once", argv.join(" "));
+        }
         Ok(name)
     }
 
     /// Write the tmux configuration of the managed server. The server reads it when it
     /// starts (`-f`), so the user's own `tmux.conf` is not loaded into it.
     pub fn write_conf(&self, cfg: &Config, exe: &Path) -> Result<()> {
-        let Some(conf) = &self.conf else { return Ok(()) };
+        let Some(conf) = &self.conf else {
+            return Ok(());
+        };
         let mut exe = shell_quote(&exe.to_string_lossy());
         if let Some(file) = &cfg.file {
             exe = format!("{exe} --config {}", shell_quote(&file.to_string_lossy()));
         }
         let on_off = |b: bool| if b { "on" } else { "off" };
         let quote = |s: &str| {
-            format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$"))
+            format!(
+                "\"{}\"",
+                s.replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('$', "\\$")
+            )
         };
         let key = cfg.detach_key.as_str();
         let left = format!(
@@ -219,6 +262,8 @@ set -s set-clipboard on
 set -g default-terminal tmux-256color
 set -g allow-passthrough on
 set -g history-limit 50000
+# Size of a session nobody has opened yet.
+set -g default-size 200x50
 set -g mouse {mouse}
 set -g set-titles on
 set -g set-titles-string \"CC Manager - #S\"
@@ -288,15 +333,24 @@ source-file -q {user_quoted}
         let configured = self.run(["show", "-sv", "@cc-manager"]).unwrap_or_default();
         if configured.trim() != "1" {
             self.run([
-                "set", "-as", "terminal-features", ",*:RGB:hyperlinks:extkeys:usstyle",
-                ";", "set", "-s", "@cc-manager", "1",
+                "set",
+                "-as",
+                "terminal-features",
+                ",*:RGB:hyperlinks:extkeys:usstyle",
+                ";",
+                "set",
+                "-s",
+                "@cc-manager",
+                "1",
             ])?;
         }
         Ok(())
     }
 
     pub fn session_names(&self) -> Vec<String> {
-        let out = self.run(["list-sessions", "-F", "#{session_name}"]).unwrap_or_default();
+        let out = self
+            .run(["list-sessions", "-F", "#{session_name}"])
+            .unwrap_or_default();
         out.lines().map(str::to_string).collect()
     }
 
@@ -324,7 +378,15 @@ source-file -q {user_quoted}
         }
         // The default key bindings, as a server without any configuration lists them.
         let pristine = Command::new("tmux")
-            .args(["-L", "cc-manager-defaults", "-f", "/dev/null", "start-server", ";", "list-keys"])
+            .args([
+                "-L",
+                "cc-manager-defaults",
+                "-f",
+                "/dev/null",
+                "start-server",
+                ";",
+                "list-keys",
+            ])
             .env_remove("TMUX")
             .stdin(Stdio::null())
             .output()?;
@@ -335,10 +397,8 @@ source-file -q {user_quoted}
             }
             script.push_str(&keys);
         }
-        let file = crate::config::state_dir().join("tmux-reset.conf");
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
+        let file =
+            std::env::temp_dir().join(format!("cc-manager-reset-{}.conf", std::process::id()));
         std::fs::write(&file, script)?;
         // Single lines may fail (an option that cannot be unset); the rest still applies.
         let _ = self.run(["source-file".as_ref(), file.as_os_str()]);
@@ -348,7 +408,9 @@ source-file -q {user_quoted}
 
     /// What the user asked for with a key inside a session. Clears the request.
     pub fn take_request(&self) -> Request {
-        let value = self.run(["show", "-sv", "@cc-manager-request"]).unwrap_or_default();
+        let value = self
+            .run(["show", "-sv", "@cc-manager-request"])
+            .unwrap_or_default();
         let request = match value.trim() {
             "quit" => Request::Quit,
             "next" => Request::Next,
@@ -360,16 +422,25 @@ source-file -q {user_quoted}
     }
 
     pub fn kill_session(&self, session: &str) -> Result<()> {
-        self.run(["kill-session", "-t", &format!("={session}")]).map(|_| ())
+        self.run(["kill-session", "-t", &format!("={session}")])
+            .map(|_| ())
     }
 
-    /// The visible screen of a pane, with colours when `ansi`.
-    pub fn capture(&self, pane: &str, ansi: bool) -> Result<String> {
+    /// The visible screen of a pane, with colours when `ansi`. With `history` the
+    /// 200 lines above it too: when a program fails, tmux scrolls its output up there.
+    pub fn capture(&self, pane: &str, ansi: bool, history: bool) -> Result<String> {
         let mut args = vec!["capture-pane", "-p", "-t", pane];
         if ansi {
             args.push("-e");
         }
-        self.run(args)
+        if !history {
+            return self.run(args);
+        }
+        args.extend(["-S", "-200"]);
+        // The output and the note that the program ended are a screen apart.
+        let text = self.run(args)?;
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        Ok(lines.join("\n"))
     }
 
     /// Type `text` into a pane and, when `enter`, submit it.
@@ -389,7 +460,13 @@ source-file -q {user_quoted}
         let mut cmd = self.command();
         cmd.args(["attach-session", "-t", &format!("={session}")]);
         if let Some(hint) = hint {
-            cmd.args([";", "display-message", "-d", "6000", &hint.replace('#', "##")]);
+            cmd.args([
+                ";",
+                "display-message",
+                "-d",
+                "6000",
+                &hint.replace('#', "##"),
+            ]);
         }
         cmd
     }
@@ -403,10 +480,96 @@ pub fn key_label(key: &str) -> String {
         Some(("S", rest)) => ("Shift+", rest),
         _ => ("", key),
     };
-    let rest = if rest.chars().count() == 1 { rest.to_uppercase() } else { rest.to_string() };
+    let rest = if rest.chars().count() == 1 {
+        rest.to_uppercase()
+    } else {
+        rest.to_string()
+    };
     format!("{prefix}{rest}")
 }
 
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_spelled_out() {
+        assert_eq!(key_label("C-q"), "Ctrl+Q");
+        assert_eq!(key_label("M-x"), "Alt+X");
+        assert_eq!(key_label("F2"), "F2");
+        assert_eq!(key_label("C-PPage"), "Ctrl+PPage");
+    }
+
+    /// The generated configuration must be accepted by a real tmux, the bindings must
+    /// exist, and resetting a server to the defaults must not break it.
+    #[test]
+    fn tmux_accepts_the_configuration() {
+        if Command::new("tmux").arg("-V").output().is_err() {
+            eprintln!("tmux is not installed: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ccm-tmux-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmux = Tmux {
+            socket: Socket::Path(dir.join("socket")),
+            conf: Some(dir.join("tmux.conf")),
+        };
+        let cfg = Config {
+            tmux_conf: dir.join("user.conf").to_string_lossy().into_owned(),
+            ..Config::default()
+        };
+        std::fs::write(dir.join("user.conf"), "set -g @from-user yes\n").unwrap();
+        let exe = Path::new("/usr/bin/true");
+        tmux.write_conf(&cfg, exe).unwrap();
+        let argv = ["sleep".to_string(), "60".to_string()];
+        let name = tmux
+            .new_session("a.b c", &dir, &argv, &[], Some((100, 30)))
+            .unwrap();
+        assert_eq!(name, "a-b-c");
+        assert_eq!(
+            tmux.new_session("a.b c", &dir, &argv, &[], None).unwrap(),
+            "a-b-c-2"
+        );
+        tmux.configure(&cfg, exe).unwrap();
+        tmux.configure(&cfg, exe).unwrap();
+        let show = |args: &[&str]| tmux.run(args).unwrap().trim().to_string();
+        assert_eq!(show(&["show", "-gv", "status"]), "2");
+        assert_eq!(show(&["show", "-gv", "@from-user"]), "yes");
+        assert_eq!(
+            show(&["show", "-sv", "terminal-features"])
+                .matches("hyperlinks")
+                .count(),
+            1
+        );
+        let keys = show(&["list-keys"]);
+        for key in ["C-q", "F2", "F3", "F4", "S-PPage"] {
+            assert!(
+                keys.lines()
+                    .any(|l| l.contains("-T root") && l.contains(key)),
+                "{key} is not bound"
+            );
+        }
+        assert_eq!(tmux.panes().len(), 2);
+        assert_eq!(tmux.take_request(), Request::None);
+        tmux.run(["set", "-s", "@cc-manager-request", "next"])
+            .unwrap();
+        assert_eq!(tmux.take_request(), Request::Next);
+        assert_eq!(tmux.take_request(), Request::None);
+
+        tmux.reset_to_defaults().unwrap();
+        assert_eq!(show(&["show", "-gv", "status"]), "on");
+        assert!(!show(&["list-keys"]).contains("F2"));
+        assert!(show(&["list-keys", "-T", "prefix"]).contains("detach-client"));
+        tmux.configure(&cfg, exe).unwrap();
+        assert_eq!(show(&["show", "-gv", "status"]), "2");
+
+        tmux.kill_session(&name).unwrap();
+        assert_eq!(tmux.session_names(), ["a-b-c-2"]);
+        tmux.run(["kill-server"]).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

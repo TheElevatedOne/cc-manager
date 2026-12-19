@@ -49,9 +49,9 @@ pub struct Usage {
 fn parse_time(value: &serde_json::Value) -> Option<i64> {
     match value {
         serde_json::Value::Number(n) => n.as_i64(),
-        serde_json::Value::String(s) => {
-            chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp())
-        }
+        serde_json::Value::String(s) => chrono::DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|t| t.timestamp()),
         _ => None,
     }
 }
@@ -63,25 +63,47 @@ pub fn fetch_oauth() -> Result<Usage> {
     let text = fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
     let creds: serde_json::Value = serde_json::from_str(&text)?;
     let oauth = &creds["claudeAiOauth"];
-    let token = oauth["accessToken"].as_str().ok_or_else(|| anyhow!("no OAuth token"))?;
-    if oauth["expiresAt"].as_i64().is_some_and(|ms| ms / 1000 <= now()) {
+    let token = oauth["accessToken"]
+        .as_str()
+        .ok_or_else(|| anyhow!("no OAuth token"))?;
+    if oauth["expiresAt"]
+        .as_i64()
+        .is_some_and(|ms| ms / 1000 <= now())
+    {
         bail!("OAuth token expired; it is renewed the next time Claude Code runs");
     }
-    let agent: ureq::Agent =
-        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
     let body = agent
         .get(USAGE_URL)
         .header("Authorization", &format!("Bearer {token}"))
         .header("anthropic-beta", "oauth-2025-04-20")
-        .header("User-Agent", concat!("cc-manager/", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            concat!("cc-manager/", env!("CARGO_PKG_VERSION")),
+        )
         .call()?
         .body_mut()
         .read_to_string()?;
     let json: serde_json::Value = serde_json::from_str(&body)?;
-    let mut usage = Usage { read_at: now(), source: "oauth".into(), ..Usage::default() };
-    for (key, value) in json.as_object().ok_or_else(|| anyhow!("unexpected response"))? {
-        let Some(percent) = value.get("utilization").and_then(|v| v.as_f64()) else { continue };
-        let meter = Meter { percent, resets_at: value.get("resets_at").and_then(parse_time) };
+    let mut usage = Usage {
+        read_at: now(),
+        source: "oauth".into(),
+        ..Usage::default()
+    };
+    for (key, value) in json
+        .as_object()
+        .ok_or_else(|| anyhow!("unexpected response"))?
+    {
+        let Some(percent) = value.get("utilization").and_then(|v| v.as_f64()) else {
+            continue;
+        };
+        let meter = Meter {
+            percent,
+            resets_at: value.get("resets_at").and_then(parse_time),
+        };
         match key.as_str() {
             "five_hour" => usage.five_hour = Some(meter),
             "seven_day" => usage.seven_day = Some(meter),
@@ -106,7 +128,11 @@ pub fn from_statusline_cache() -> Option<Usage> {
         Some((Meter { percent, resets_at }, written))
     };
     let (session, week) = (read("session_pct"), read("week_pct"));
-    let read_at = session.map(|s| s.1).into_iter().chain(week.map(|w| w.1)).max()?;
+    let read_at = session
+        .map(|s| s.1)
+        .into_iter()
+        .chain(week.map(|w| w.1))
+        .max()?;
     Some(Usage {
         five_hour: session.map(|s| s.0),
         seven_day: week.map(|w| w.0),
@@ -162,4 +188,38 @@ pub fn current(cfg: &config::Config, force: bool) -> Usage {
         save_cache(&best);
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_has_reset_is_empty() {
+        let past = Meter {
+            percent: 80.0,
+            resets_at: Some(now() - 10),
+        };
+        let future = Meter {
+            percent: 80.0,
+            resets_at: Some(now() + 10),
+        };
+        let unknown = Meter {
+            percent: 80.0,
+            resets_at: None,
+        };
+        assert_eq!(past.current(), 0.0);
+        assert_eq!(future.current(), 80.0);
+        assert_eq!(unknown.current(), 80.0);
+    }
+
+    #[test]
+    fn reset_times_are_iso_or_unix() {
+        assert_eq!(
+            parse_time(&serde_json::json!("2026-01-01T00:00:00+00:00")),
+            Some(1767225600)
+        );
+        assert_eq!(parse_time(&serde_json::json!(1767225600)), Some(1767225600));
+        assert_eq!(parse_time(&serde_json::Value::Null), None);
+    }
 }

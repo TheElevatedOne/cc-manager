@@ -35,10 +35,37 @@ pub fn since(seconds: i64) -> String {
 
 /// A reset time: `21:30` today, `Sat 09:00` later.
 pub fn reset(seconds: i64) -> String {
-    let Some(time) = Local.timestamp_opt(seconds, 0).single() else { return String::new() };
+    let Some(time) = Local.timestamp_opt(seconds, 0).single() else {
+        return String::new();
+    };
     if seconds - now() < 20 * 3600 {
         time.format("%H:%M").to_string()
     } else {
         time.format("%a %H:%M").to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_counts_are_short() {
+        assert_eq!(tokens(0), "-");
+        assert_eq!(tokens(999), "999");
+        assert_eq!(tokens(1234), "1.2k");
+        assert_eq!(tokens(212_345), "212k");
+        assert_eq!(tokens(2_720_000), "2.72M");
+        assert_eq!(tokens(21_100_000), "21.1M");
+    }
+
+    #[test]
+    fn ages_are_short() {
+        assert_eq!(ago(now()), "now");
+        assert_eq!(ago(now() - 300), "5m");
+        assert_eq!(ago(now() - 7200), "2h");
+        assert_eq!(ago(now() - 3 * 86_400), "3d");
+        assert_eq!(since(now()), "just now");
+        assert_eq!(since(now() - 300), "5m ago");
     }
 }

@@ -1,6 +1,6 @@
 # CC Manager
 
-![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356)
+![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356) [![AUR Version](https://img.shields.io/aur/version/cc-manager-bin?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/cc-manager-bin) [![AUR Version](https://img.shields.io/aur/version/cc-manager-git?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/cc-manager-git)
 
 Claude Code Manager (`cc-manager`) is a terminal dashboard for Linux that runs all your Claude Code sessions in
 one terminal instead of one tab per project. You see every session with its status, model, effort and tokens,
@@ -64,23 +64,42 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 - Linux (process information is read from `/proc`)
 - [Claude Code](https://code.claude.com) 2.1 or newer, logged in
 - tmux 3.4 or newer
-- Rust 1.85 or newer, to build
+- Rust 1.88 or newer, to build
 
 ## Installation
+
+### Arch Linux (AUR)
+
+| Package | Installs |
+| --- | --- |
+| [cc-manager-bin](https://aur.archlinux.org/packages/cc-manager-bin) | The binary of the latest release |
+| [cc-manager-git](https://aur.archlinux.org/packages/cc-manager-git) | A build of the current `main` branch |
+
+```sh
+yay -S cc-manager-bin
+```
+
+### Release tarball
+
+The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x86_64 tarball laid out like
+`/usr`, built on Arch Linux:
+
+```sh
+tar xf cc-manager-0.1.0-linux-x86_64.tar.gz
+sudo cp -a cc-manager-0.1.0-linux-x86_64/bin cc-manager-0.1.0-linux-x86_64/share /usr/local/
+```
+
+### Building
 
 ```sh
 git clone https://github.com/TheElevatedOne/cc-manager
 cd cc-manager
-cargo install --path crates/cc-manager
+make
+sudo make install            # to /usr/local; PREFIX=/usr DESTDIR=... are honoured
 ```
 
-Shell completions are in `completions/`:
-
-| Shell | File | Install to |
-| --- | --- | --- |
-| bash | `cc-manager.bash` | `/usr/share/bash-completion/completions/cc-manager` |
-| zsh | `_cc-manager` | `/usr/share/zsh/site-functions/_cc-manager` |
-| fish | `cc-manager.fish` | `/usr/share/fish/vendor_completions.d/cc-manager.fish` |
+`make install` puts the binary in `bin`, the bash, zsh and fish completions in their `share` directories and
+the example configuration files in `share/doc/cc-manager`. `make test` runs the tests; one of them needs tmux.
 
 ## Usage
 
@@ -170,6 +189,7 @@ Commands:
   new          Start a session in a directory or a known project
   attach       Open a session in this terminal [alias: a]
   close        Close a session; its conversation stays on disk
+  take-over    Move a session from another terminal here: it is ended there and resumed here
   send         Type a prompt into a session
   peek         Print the screen of a session
   manager      Show the manager session, or make a session the manager
@@ -244,6 +264,8 @@ The manager chosen with <kbd>m</kbd> is kept in `~/.local/state/cc-manager/state
 - The usage endpoint is not documented by Anthropic and may change. The dashboard then shows what the status
   line cache knows, or `n/a`.
 - Status is what Claude Code reports. A pane where something other than Claude Code runs stays `starting`.
+- A session whose program exits with an error stays in the list as `failed`, with its last output in the
+  preview, until you close it with <kbd>x</kbd>.
 
 ## License
 

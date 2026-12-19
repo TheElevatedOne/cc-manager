@@ -91,6 +91,14 @@ _arguments "${_arguments_options[@]}" : \
 ':session:_default' \
 && ret=0
 ;;
+(take-over)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+&& ret=0
+;;
 (send)
 _arguments "${_arguments_options[@]}" : \
 '--config=[Configuration file]:FILE:_files' \
@@ -132,6 +140,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (status-line)
 _arguments "${_arguments_options[@]}" : \
+'--socket=[Socket of the tmux server the bar belongs to]:SOCKET:_files' \
 '--current=[]:CURRENT:_default' \
 '--config=[Configuration file]:FILE:_files' \
 '-h[Print help]' \
@@ -171,6 +180,10 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (close)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(take-over)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -220,6 +233,7 @@ _cc-manager_commands() {
 'attach:Open a session in this terminal' \
 'a:Open a session in this terminal' \
 'close:Close a session; its conversation stays on disk' \
+'take-over:Move a session from another terminal here\: it is ended there and resumed here' \
 'send:Type a prompt into a session' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
@@ -252,6 +266,7 @@ _cc-manager__subcmd__help_commands() {
 'new:Start a session in a directory or a known project' \
 'attach:Open a session in this terminal' \
 'close:Close a session; its conversation stays on disk' \
+'take-over:Move a session from another terminal here\: it is ended there and resumed here' \
 'send:Type a prompt into a session' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
@@ -312,6 +327,11 @@ _cc-manager__subcmd__help__subcmd__status-line_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help status-line commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__help__subcmd__take-over_commands] )) ||
+_cc-manager__subcmd__help__subcmd__take-over_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help take-over commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__help__subcmd__usage_commands] )) ||
 _cc-manager__subcmd__help__subcmd__usage_commands() {
     local commands; commands=()
@@ -346,6 +366,11 @@ _cc-manager__subcmd__send_commands() {
 _cc-manager__subcmd__status-line_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager status-line commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__take-over_commands] )) ||
+_cc-manager__subcmd__take-over_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager take-over commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__usage_commands] )) ||
 _cc-manager__subcmd__usage_commands() {

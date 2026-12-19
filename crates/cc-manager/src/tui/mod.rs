@@ -48,6 +48,8 @@ struct PreviewTarget {
     key: String,
     tmux: Tmux,
     pane: String,
+    /// The program failed: its output is in the scrollback.
+    history: bool,
 }
 
 #[derive(Default)]
@@ -85,8 +87,14 @@ fn session_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
             || last_preview.is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
         {
             if let Some(t) = &target {
-                let text = t.tmux.capture(&t.pane, true).unwrap_or_default();
-                if tx.send(Msg::Preview { key: t.key.clone(), text }).is_err() {
+                let text = t.tmux.capture(&t.pane, true, t.history).unwrap_or_default();
+                if tx
+                    .send(Msg::Preview {
+                        key: t.key.clone(),
+                        text,
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -127,12 +135,24 @@ enum InputAction {
 enum Mode {
     Normal,
     Help,
-    Confirm { text: String, yes: bool, action: Action },
-    Input { title: String, buf: String, action: InputAction },
+    Confirm {
+        text: String,
+        yes: bool,
+        action: Action,
+    },
+    Input {
+        title: String,
+        buf: String,
+        action: InputAction,
+    },
     New(Box<NewForm>),
 }
 
-const STARTS: [&str; 3] = ["new conversation", "continue the latest", "pick a conversation"];
+const STARTS: [&str; 3] = [
+    "new conversation",
+    "continue the latest",
+    "pick a conversation",
+];
 const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
 const FIELDS: usize = 6;
 
@@ -182,7 +202,9 @@ impl NewForm {
             } else {
                 (
                     path.parent().unwrap_or(Path::new("/")).to_path_buf(),
-                    path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default(),
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default(),
                 )
             };
             if let Ok(entries) = fs::read_dir(&parent) {
@@ -191,9 +213,12 @@ impl NewForm {
                     .map(|e| e.path())
                     .filter(|p| p.is_dir())
                     .filter(|p| {
-                        let name =
-                            p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                        name.starts_with(&prefix) && (prefix.starts_with('.') || !name.starts_with('.'))
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        name.starts_with(&prefix)
+                            && (prefix.starts_with('.') || !name.starts_with('.'))
                     })
                     .collect();
                 children.sort();
@@ -227,7 +252,11 @@ impl NewForm {
 
     fn cycle(&mut self, forward: bool) {
         let step = |value: &mut usize, len: usize| {
-            *value = if forward { (*value + 1) % len } else { (*value + len - 1) % len };
+            *value = if forward {
+                (*value + 1) % len
+            } else {
+                (*value + len - 1) % len
+            };
         };
         match self.field {
             1 => step(&mut self.start, STARTS.len()),
@@ -280,20 +309,24 @@ impl App {
     fn set_sessions(&mut self, mut list: Vec<Session>) {
         sessions::sort(&mut list, &self.cfg, &self.state);
         let mut key = self.current().map(|s| s.key.clone());
-        if let Some(wanted) = &self.pending_select {
-            if list.iter().any(|s| s.key == *wanted) {
-                key = self.pending_select.take();
-            }
+        if let Some(wanted) = &self.pending_select
+            && list.iter().any(|s| s.key == *wanted)
+        {
+            key = self.pending_select.take();
         }
         for session in &list {
             let status = session.status().to_string();
-            let was_busy = self.last_status.get(&session.key).is_some_and(|s| s == "busy");
+            let was_busy = self
+                .last_status
+                .get(&session.key)
+                .is_some_and(|s| s == "busy");
             if was_busy && status != "busy" {
                 self.attention.insert(session.key.clone());
             }
             self.last_status.insert(session.key.clone(), status);
         }
-        self.last_status.retain(|k, _| list.iter().any(|s| s.key == *k));
+        self.last_status
+            .retain(|k, _| list.iter().any(|s| s.key == *k));
         self.attention.retain(|k| list.iter().any(|s| s.key == *k));
         self.sessions = list;
         self.loaded = true;
@@ -308,7 +341,12 @@ impl App {
         self.selected = index.clamp(0, max) as usize;
         let target = self.current().and_then(|s| {
             let (tmux, _, pane) = s.tmux(&self.cfg)?;
-            Some(PreviewTarget { key: s.key.clone(), tmux, pane: pane.to_string() })
+            Some(PreviewTarget {
+                key: s.key.clone(),
+                tmux,
+                pane: pane.to_string(),
+                history: s.dead,
+            })
         });
         *self.shared.target.lock().unwrap() = target;
     }
@@ -351,7 +389,9 @@ impl App {
     }
 
     fn enter_index(&mut self, term: &mut DefaultTerminal, index: usize) {
-        let Some(session) = self.sessions.get(index) else { return };
+        let Some(session) = self.sessions.get(index) else {
+            return;
+        };
         self.selected = index;
         if session.tmux(&self.cfg).is_none() {
             self.error("this session runs in another terminal: press t to take it over");
@@ -362,7 +402,10 @@ impl App {
     }
 
     fn enter_manager(&mut self, term: &mut DefaultTerminal) {
-        let found = self.sessions.iter().position(|s| s.is_manager(&self.cfg, &self.state));
+        let found = self
+            .sessions
+            .iter()
+            .position(|s| s.is_manager(&self.cfg, &self.state));
         if let Some(index) = found {
             return self.enter_index(term, index);
         }
@@ -373,7 +416,9 @@ impl App {
     }
 
     fn toggle_manager(&mut self) {
-        let Some(session) = self.current() else { return };
+        let Some(session) = self.current() else {
+            return;
+        };
         let (name, cwd) = (session.name.clone(), session.cwd.clone());
         let id = session.live.as_ref().map(|l| l.session_id.clone());
         if session.is_manager(&self.cfg, &self.state) {
@@ -400,7 +445,9 @@ impl App {
         let key = match &action {
             Action::Close(key) | Action::TakeOver(key) => key.clone(),
         };
-        let Some(session) = self.sessions.iter().find(|s| s.key == key).cloned() else { return };
+        let Some(session) = self.sessions.iter().find(|s| s.key == key).cloned() else {
+            return;
+        };
         let result = match action {
             Action::Close(_) => {
                 ops::close(&self.cfg, &session).map(|_| format!("closed {}", session.name))
@@ -427,8 +474,12 @@ impl App {
         if line.trim().is_empty() {
             return;
         }
-        let Some(session) = self.sessions.iter().find(|s| s.key == key) else { return };
-        let Some((tmux, _, pane)) = session.tmux(&self.cfg) else { return };
+        let Some(session) = self.sessions.iter().find(|s| s.key == key) else {
+            return;
+        };
+        let Some((tmux, _, pane)) = session.tmux(&self.cfg) else {
+            return;
+        };
         match tmux.send_text(pane, &line, true) {
             Ok(()) => self.info(format!("sent to {}", session.name)),
             Err(e) => self.error(e),
@@ -503,19 +554,29 @@ impl App {
                 if matches!(s.host, Host::Tmux { .. }) {
                     text.push_str(" It was not started here.");
                 }
-                self.mode = Mode::Confirm { text, yes: true, action: Action::Close(s.key.clone()) };
+                self.mode = Mode::Confirm {
+                    text,
+                    yes: true,
+                    action: Action::Close(s.key.clone()),
+                };
             }
             KeyCode::Char('t') => {
                 let Some(s) = self.current() else { return };
                 if matches!(s.host, Host::Managed { .. }) {
                     return self.info("already managed");
                 }
-                let mut text =
-                    format!("Take over {}? It is ended where it runs and resumed here.", s.name);
+                let mut text = format!(
+                    "Take over {}? It is ended where it runs and resumed here.",
+                    s.name
+                );
                 if s.status() == "busy" {
                     text.push_str(" It is working right now and will be interrupted.");
                 }
-                self.mode = Mode::Confirm { text, yes: true, action: Action::TakeOver(s.key.clone()) };
+                self.mode = Mode::Confirm {
+                    text,
+                    yes: true,
+                    action: Action::TakeOver(s.key.clone()),
+                };
             }
             KeyCode::Char(c @ ('i' | 'r')) => {
                 let Some(s) = self.current() else { return };
@@ -523,11 +584,21 @@ impl App {
                     return self.error("this session runs in another terminal");
                 }
                 let (title, action) = if c == 'i' {
-                    (format!("Send to {}", s.name), InputAction::Send(s.key.clone()))
+                    (
+                        format!("Send to {}", s.name),
+                        InputAction::Send(s.key.clone()),
+                    )
                 } else {
-                    (format!("Rename {}", s.name), InputAction::Rename(s.key.clone()))
+                    (
+                        format!("Rename {}", s.name),
+                        InputAction::Rename(s.key.clone()),
+                    )
                 };
-                self.mode = Mode::Input { title, buf: String::new(), action };
+                self.mode = Mode::Input {
+                    title,
+                    buf: String::new(),
+                    action,
+                };
             }
             _ => {}
         }
@@ -557,7 +628,10 @@ impl App {
             KeyCode::Up => form.field = (form.field + FIELDS - 1) % FIELDS,
             // Take the suggestion into the field, to continue into its subdirectories.
             KeyCode::Right if form.field == 0 => {
-                if let Some(dir) = form.picked.map_or(form.suggestions.first(), |i| form.suggestions.get(i)) {
+                if let Some(dir) = form
+                    .picked
+                    .map_or(form.suggestions.first(), |i| form.suggestions.get(i))
+                {
                     form.dir = format!("{}/", config::tilde(&dir.to_string_lossy()));
                     form.suggest();
                 }
@@ -574,7 +648,9 @@ impl App {
             }
             KeyCode::Char('w') if ctrl && form.field == 0 => {
                 let trimmed = form.dir.trim_end_matches('/');
-                form.dir = trimmed.rfind('/').map_or(String::new(), |i| trimmed[..=i].to_string());
+                form.dir = trimmed
+                    .rfind('/')
+                    .map_or(String::new(), |i| trimmed[..=i].to_string());
                 form.suggest();
             }
             KeyCode::Char(c) if !ctrl && form.field == 0 => {
@@ -604,11 +680,19 @@ impl App {
                 KeyCode::Enter if yes => self.run_action(action),
                 KeyCode::Enter | KeyCode::Char('n' | 'N' | 'q' | '2') | KeyCode::Esc => {}
                 KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'k') => {
-                    self.mode = Mode::Confirm { text, yes: !yes, action }
+                    self.mode = Mode::Confirm {
+                        text,
+                        yes: !yes,
+                        action,
+                    }
                 }
                 _ => self.mode = Mode::Confirm { text, yes, action },
             },
-            Mode::Input { title, mut buf, action } => match key.code {
+            Mode::Input {
+                title,
+                mut buf,
+                action,
+            } => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Char('c') if ctrl => {}
                 KeyCode::Enter => self.run_input(action, buf),
@@ -654,7 +738,11 @@ impl App {
             while let Ok(msg) = rx.try_recv() {
                 self.receive(msg);
             }
-            if self.flash.as_ref().is_some_and(|f| f.2.elapsed() > Duration::from_secs(6)) {
+            if self
+                .flash
+                .as_ref()
+                .is_some_and(|f| f.2.elapsed() > Duration::from_secs(6))
+            {
                 self.flash = None;
             }
             term.draw(|frame| ui::draw(frame, self))?;
@@ -728,7 +816,11 @@ pub fn run(cfg: Config) -> Result<()> {
     // Quitting never ends a session: say so, and how to get back.
     let running = Tmux::managed(&app.cfg).session_names().len();
     if result.is_ok() && running > 0 {
-        let plural = if running == 1 { "session keeps" } else { "sessions keep" };
+        let plural = if running == 1 {
+            "session keeps"
+        } else {
+            "sessions keep"
+        };
         println!("cc-manager: {running} {plural} running. Run cc-manager again to return.");
     }
     result

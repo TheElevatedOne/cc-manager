@@ -14,7 +14,11 @@ pub enum Host {
     /// In the manager's own tmux server.
     Managed { session: String, pane: String },
     /// In another tmux server; can be entered, but was not started here.
-    Tmux { socket: PathBuf, session: String, pane: String },
+    Tmux {
+        socket: PathBuf,
+        session: String,
+        pane: String,
+    },
     /// In a plain terminal; visible, but cannot be entered.
     External,
 }
@@ -28,13 +32,17 @@ pub struct Session {
     pub cwd: String,
     pub name: String,
     pub stats: Stats,
+    /// The program has exited with an error; the pane still shows its last output.
+    pub dead: bool,
 }
 
 impl Session {
-    /// `busy`, `idle`, ... as Claude Code reports it; `starting` before it reports anything.
+    /// `busy`, `idle`, ... as Claude Code reports it; `starting` before it reports
+    /// anything; `failed` when the program exited with an error.
     pub fn status(&self) -> &str {
         match &self.live {
             Some(live) => live.status.as_deref().unwrap_or("running"),
+            None if self.dead => "failed",
             None => "starting",
         }
     }
@@ -51,7 +59,11 @@ impl Session {
     pub fn tmux(&self, cfg: &Config) -> Option<(Tmux, &str, &str)> {
         match &self.host {
             Host::Managed { session, pane } => Some((Tmux::managed(cfg), session, pane)),
-            Host::Tmux { socket, session, pane } => Some((Tmux::at(socket), session, pane)),
+            Host::Tmux {
+                socket,
+                session,
+                pane,
+            } => Some((Tmux::at(socket), session, pane)),
             Host::External => None,
         }
     }
@@ -64,23 +76,31 @@ impl Session {
     }
 
     pub fn is_manager(&self, cfg: &Config, state: &State) -> bool {
-        if let (Some(id), Some(live)) = (&state.manager_session_id, &self.live) {
-            if *id == live.session_id {
-                return true;
-            }
+        if let (Some(id), Some(live)) = (&state.manager_session_id, &self.live)
+            && *id == live.session_id
+        {
+            return true;
         }
-        state.manager_dir(cfg).is_some_and(|dir| dir.to_string_lossy() == self.cwd)
+        state
+            .manager_dir(cfg)
+            .is_some_and(|dir| dir.to_string_lossy() == self.cwd)
     }
 
     /// Milliseconds since the epoch of the last status change.
     pub fn last_change(&self) -> Option<u64> {
         let live = self.live.as_ref()?;
-        live.status_updated_at.or(live.updated_at).or(Some(live.started_at))
+        live.status_updated_at
+            .or(live.updated_at)
+            .or(Some(live.started_at))
     }
 }
 
 fn basename(path: &str) -> String {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .to_string()
 }
 
 /// Find every session. Statistics are left empty; see [`StatsCache`].
@@ -101,7 +121,10 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
                 let socket = socket.canonicalize().unwrap_or(socket);
                 if socket == own_socket {
                     match panes.iter().find(|p| p.pane == pane) {
-                        Some(p) => Host::Managed { session: p.session.clone(), pane },
+                        Some(p) => Host::Managed {
+                            session: p.session.clone(),
+                            pane,
+                        },
                         None => Host::External,
                     }
                 } else if socket.exists() {
@@ -116,9 +139,11 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
                             out.ok().map(|s| s.trim().to_string())
                         });
                     match name {
-                        Some(name) if !name.is_empty() => {
-                            Host::Tmux { socket, session: name, pane }
-                        }
+                        Some(name) if !name.is_empty() => Host::Tmux {
+                            socket,
+                            session: name,
+                            pane,
+                        },
                         _ => Host::External,
                     }
                 } else {
@@ -151,6 +176,7 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             name,
             live: Some(session),
             stats: Stats::default(),
+            dead: false,
         });
     }
     // Managed panes in which Claude Code has not reported yet (or something else runs).
@@ -162,10 +188,14 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
         out.push(Session {
             key,
             name: pane.session.clone(),
-            host: Host::Managed { session: pane.session, pane: pane.pane },
+            host: Host::Managed {
+                session: pane.session,
+                pane: pane.pane,
+            },
             live: None,
             cwd: pane.cwd,
             stats: Stats::default(),
+            dead: pane.dead,
         });
     }
     out
@@ -179,7 +209,12 @@ pub fn sort(sessions: &mut [Session], cfg: &Config, state: &State) {
             Host::Tmux { .. } => 1,
             Host::External => 2,
         };
-        (!s.is_manager(cfg, state), host, s.name.to_lowercase(), s.key.clone())
+        (
+            !s.is_manager(cfg, state),
+            host,
+            s.name.to_lowercase(),
+            s.key.clone(),
+        )
     });
 }
 
@@ -196,7 +231,9 @@ impl StatsCache {
             let Some(live) = &session.live else { continue };
             let id = live.session_id.clone();
             if !self.trackers.contains_key(&id) {
-                let Some(path) = claude::transcript_path(&id, &live.cwd) else { continue };
+                let Some(path) = claude::transcript_path(&id, &live.cwd) else {
+                    continue;
+                };
                 self.trackers.insert(id.clone(), SessionTracker::new(path));
             }
             if let Some(tracker) = self.trackers.get_mut(&id) {
@@ -225,7 +262,10 @@ pub fn find<'a>(sessions: &'a [Session], query: &str) -> Result<&'a Session> {
         .collect();
     let matches = if exact.is_empty() {
         let fuzzy = |text: &str| text.to_lowercase().contains(&q);
-        sessions.iter().filter(|s| fuzzy(&s.name) || fuzzy(&s.cwd)).collect()
+        sessions
+            .iter()
+            .filter(|s| fuzzy(&s.name) || fuzzy(&s.cwd))
+            .collect()
     } else {
         exact
     };
@@ -233,8 +273,10 @@ pub fn find<'a>(sessions: &'a [Session], query: &str) -> Result<&'a Session> {
         [one] => Ok(one),
         [] => bail!("no session matches '{query}'"),
         many => {
-            let names: Vec<String> =
-                many.iter().map(|s| format!("{} ({})", s.name, s.cwd)).collect();
+            let names: Vec<String> = many
+                .iter()
+                .map(|s| format!("{} ({})", s.name, s.cwd))
+                .collect();
             bail!("'{query}' matches several sessions: {}", names.join(", "))
         }
     }

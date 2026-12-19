@@ -23,5 +23,6 @@ First release.
   Shift+PageUp scrolls back.
 - Added: Ctrl+B Q quits CC Manager from inside a session.
   Quitting or closing the terminal never ends a session.
-- Added: `list`, `new`, `attach`, `close`, `send`, `peek`, `manager` and `usage` commands, and bash, zsh and
+- Added: a session whose program exits with an error stays listed as `failed` with its last output.
+- Added: `list`, `new`, `attach`, `close`, `take-over`, `send`, `peek`, `manager` and `usage` commands, and bash, zsh and
   fish completions.

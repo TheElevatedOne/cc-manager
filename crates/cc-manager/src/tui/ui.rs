@@ -18,7 +18,10 @@ const SPINNER: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
 /// `#rrggbb` → colour; anything else falls back to the terminal's red.
 pub fn accent(cfg: &config::Config) -> Color {
     let hex = cfg.accent.trim_start_matches('#');
-    let part = |i: usize| hex.get(i..i + 2).and_then(|p| u8::from_str_radix(p, 16).ok());
+    let part = |i: usize| {
+        hex.get(i..i + 2)
+            .and_then(|p| u8::from_str_radix(p, 16).ok())
+    };
     match (hex.len(), part(0), part(2), part(4)) {
         (6, Some(r), Some(g), Some(b)) => Color::Rgb(r, g, b),
         _ => Color::LightRed,
@@ -35,13 +38,26 @@ fn status(app: &App, session: &Session) -> (String, Style, String) {
     match session.status() {
         "busy" => {
             let frame = (app.started.elapsed().as_millis() / 140) as usize % SPINNER.len();
-            (SPINNER[frame].into(), Style::new().fg(accent(&app.cfg)), "working".into())
+            (
+                SPINNER[frame].into(),
+                Style::new().fg(accent(&app.cfg)),
+                "working".into(),
+            )
         }
-        "idle" if attention => ("●".into(), Style::new().fg(Color::Green).bold(), "done".into()),
+        "idle" if attention => (
+            "●".into(),
+            Style::new().fg(Color::Green).bold(),
+            "done".into(),
+        ),
         "idle" => ("●".into(), dim(), "idle".into()),
         "shell" => ("!".into(), Style::new().fg(Color::Magenta), "shell".into()),
         "starting" => ("·".into(), dim(), "starting".into()),
-        other => ("●".into(), Style::new().fg(Color::Yellow), other.to_string()),
+        "failed" => ("●".into(), Style::new().fg(Color::Red), "failed".into()),
+        other => (
+            "●".into(),
+            Style::new().fg(Color::Yellow),
+            other.to_string(),
+        ),
     }
 }
 
@@ -66,9 +82,15 @@ fn meter(label: &str, meter: Option<Meter>, bar: bool) -> Vec<Span<'static>> {
         spans.push(Span::styled("░".repeat(10 - filled), dim()));
         spans.push(Span::raw(" "));
     }
-    spans.push(Span::styled(format!("{percent:.0}%"), Style::new().fg(colour).bold()));
+    spans.push(Span::styled(
+        format!("{percent:.0}%"),
+        Style::new().fg(colour).bold(),
+    ));
     if let Some(reset) = meter.resets_at.filter(|r| *r > cc_manager_core::now()) {
-        spans.push(Span::styled(format!(" · resets {}", fmt::reset(reset)), dim()));
+        spans.push(Span::styled(
+            format!(" · resets {}", fmt::reset(reset)),
+            dim(),
+        ));
     }
     spans
 }
@@ -82,7 +104,10 @@ fn rule(frame: &mut Frame, area: Rect, title: Option<&str>, style: Style) {
             Line::from(vec![
                 Span::styled("── ", style),
                 Span::styled(title.to_string(), Style::new().bold()),
-                Span::styled(format!(" {}", "─".repeat(width.saturating_sub(used))), style),
+                Span::styled(
+                    format!(" {}", "─".repeat(width.saturating_sub(used))),
+                    style,
+                ),
             ])
         }
         None => Line::styled("─".repeat(width), style),
@@ -93,7 +118,10 @@ fn rule(frame: &mut Frame, area: Rect, title: Option<&str>, style: Style) {
 fn header(frame: &mut Frame, area: Rect, app: &App) {
     let usage = &app.usage;
     let note = match (&usage.error, usage.read_at) {
-        (_, 0) => usage.error.clone().unwrap_or_else(|| "reading usage".into()),
+        (_, 0) => usage
+            .error
+            .clone()
+            .unwrap_or_else(|| "reading usage".into()),
         (Some(e), at) => {
             let short: String = e.chars().take(40).collect();
             format!("{} · {} · {short}", usage.source, fmt::since(at))
@@ -119,12 +147,27 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
         spans.extend(meter(&label, Some(*m), false));
     }
     let top = Rect { height: 1, ..area };
-    frame.render_widget(Paragraph::new(Line::styled(format!("{note} "), dim()).right_aligned()), top);
+    frame.render_widget(
+        Paragraph::new(Line::styled(format!("{note} "), dim()).right_aligned()),
+        top,
+    );
     frame.render_widget(Paragraph::new(vec![title, Line::from(spans)]), area);
 }
 
 fn table(frame: &mut Frame, area: Rect, app: &App) {
-    let head = ["", "", "Status", "Name", "Model", "Effort", "Context", "Tokens", "Directory", "Host", "Changed"];
+    let head = [
+        "",
+        "",
+        "Status",
+        "Name",
+        "Model",
+        "Effort",
+        "Context",
+        "Tokens",
+        "Directory",
+        "Host",
+        "Changed",
+    ];
     let pointer = Style::new().fg(accent(&app.cfg)).bold();
     let rows: Vec<Row> = app
         .sessions
@@ -137,14 +180,30 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
             if s.is_manager(&app.cfg, &app.state) {
                 name.push(Span::styled(" ★", Style::new().fg(accent(&app.cfg))));
             }
-            let changed = s.last_change().map(|ms| fmt::ago((ms / 1000) as i64)).unwrap_or_default();
-            let number = if i < 9 { format!("{}.", i + 1) } else { String::new() };
+            let changed = s
+                .last_change()
+                .map(|ms| fmt::ago((ms / 1000) as i64))
+                .unwrap_or_default();
+            let number = if i < 9 {
+                format!("{}.", i + 1)
+            } else {
+                String::new()
+            };
             let row = Row::new(vec![
                 Cell::from(Span::styled(if selected { "❯" } else { "" }, pointer)),
                 Cell::from(Span::styled(number, if selected { pointer } else { dim() })),
-                Cell::from(Line::from(vec![Span::styled(glyph, style), Span::styled(format!(" {word}"), style)])),
+                Cell::from(Line::from(vec![
+                    Span::styled(glyph, style),
+                    Span::styled(format!(" {word}"), style),
+                ])),
                 Cell::from(Line::from(name)),
-                Cell::from(s.stats.model.as_deref().map(claude::model_name).unwrap_or_default()),
+                Cell::from(
+                    s.stats
+                        .model
+                        .as_deref()
+                        .map(claude::model_name)
+                        .unwrap_or_default(),
+                ),
                 Cell::from(s.stats.effort.clone().unwrap_or_default()),
                 Cell::from(fmt::tokens(s.stats.context)),
                 Cell::from(fmt::tokens(s.stats.total())),
@@ -168,12 +227,28 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
         Constraint::Length(8),
         Constraint::Length(7),
     ];
-    let table = Table::new(rows, widths).header(Row::new(head).style(dim())).column_spacing(1);
-    let inner = Rect { x: area.x + 1, width: area.width.saturating_sub(2), ..area };
+    let table = Table::new(rows, widths)
+        .header(Row::new(head).style(dim()))
+        .column_spacing(1);
+    let inner = Rect {
+        x: area.x + 1,
+        width: area.width.saturating_sub(2),
+        ..area
+    };
     frame.render_widget(table, inner);
     if app.loaded && app.sessions.is_empty() && area.height > 1 {
-        let hint = Line::styled("   No Claude Code session is running. Press n to start one.", dim());
-        frame.render_widget(Paragraph::new(hint), Rect { y: area.y + 1, height: 1, ..area });
+        let hint = Line::styled(
+            "   No Claude Code session is running. Press n to start one.",
+            dim(),
+        );
+        frame.render_widget(
+            Paragraph::new(hint),
+            Rect {
+                y: area.y + 1,
+                height: 1,
+                ..area
+            },
+        );
     }
 }
 
@@ -185,8 +260,14 @@ fn details(session: &Session) -> Line<'static> {
         if let Some(version) = &live.version {
             parts.push(format!("claude {version}"));
         }
-        parts.push(format!("id {}", &live.session_id[..live.session_id.len().min(8)]));
-        parts.push(format!("started {}", fmt::since((live.started_at / 1000) as i64)));
+        parts.push(format!(
+            "id {}",
+            &live.session_id[..live.session_id.len().min(8)]
+        ));
+        parts.push(format!(
+            "started {}",
+            fmt::since((live.started_at / 1000) as i64)
+        ));
     }
     if let Some(tmux) = session.tmux_session() {
         parts.push(format!("tmux {tmux}"));
@@ -213,8 +294,14 @@ fn preview(frame: &mut Frame, area: Rect, app: &App) {
     let lines: Vec<Line> = match &app.preview {
         _ if session.tmux_session().is_none() => vec![
             Line::from(""),
-            Line::styled("  ⎿  This session runs in another terminal, so its screen cannot be shown.", dim()),
-            Line::styled("     Press t to take it over: it is ended there and resumed here.", dim()),
+            Line::styled(
+                "  ⎿  This session runs in another terminal, so its screen cannot be shown.",
+                dim(),
+            ),
+            Line::styled(
+                "     Press t to take it over: it is ended there and resumed here.",
+                dim(),
+            ),
         ],
         Some((key, lines)) if *key == session.key => {
             lines[lines.len().saturating_sub(height)..].to_vec()
@@ -243,13 +330,28 @@ fn footer(frame: &mut Frame, area: Rect, app: &App) {
 fn panel(frame: &mut Frame, app: &App, height: u16, title: &str) -> Rect {
     let area = frame.area();
     let height = (height + 2).min(area.height);
-    let rect = Rect { y: area.bottom() - height, height, ..area };
+    let rect = Rect {
+        y: area.bottom() - height,
+        height,
+        ..area
+    };
     frame.render_widget(Clear, rect);
     let colour = Style::new().fg(accent(&app.cfg));
     rule(frame, Rect { height: 1, ..rect }, None, colour);
     let title = Line::styled(format!(" {title}"), colour.bold());
-    frame.render_widget(Paragraph::new(title), Rect { y: rect.y + 1, height: 1, ..rect });
-    Rect { y: rect.y + 2, height: height - 2, ..rect }
+    frame.render_widget(
+        Paragraph::new(title),
+        Rect {
+            y: rect.y + 1,
+            height: 1,
+            ..rect
+        },
+    );
+    Rect {
+        y: rect.y + 2,
+        height: height - 2,
+        ..rect
+    }
 }
 
 fn option(text: &str, selected: bool, colour: Color) -> Line<'static> {
@@ -281,18 +383,32 @@ fn help(frame: &mut Frame, app: &App) {
         ("q", "quit; the sessions keep running"),
         ("", ""),
         (&detach, "inside a session: back to the dashboard"),
-        (&shell, "inside a session: a shell in its directory; again to close it"),
+        (
+            &shell,
+            "inside a session: a shell in its directory; again to close it",
+        ),
         (&prev, "inside a session: the previous session"),
         (&next, "inside a session: the next session"),
-        ("shift+pgup", "inside a session: scroll back; the mouse wheel works too"),
+        (
+            "shift+pgup",
+            "inside a session: scroll back; the mouse wheel works too",
+        ),
     ];
     let inner = panel(frame, app, keys.len() as u16 + 2, "Shortcuts");
     let mut lines: Vec<Line> = keys
         .iter()
-        .map(|(key, what)| Line::from(vec![format!("   {key:<16}").bold(), Span::styled(*what, dim())]))
+        .map(|(key, what)| {
+            Line::from(vec![
+                format!("   {key:<16}").bold(),
+                Span::styled(*what, dim()),
+            ])
+        })
         .collect();
     lines.push(Line::from(""));
-    lines.push(Line::styled("   ★ manager · green ● finished since you last looked · any key to close", dim()));
+    lines.push(Line::styled(
+        "   ★ manager · green ● finished since you last looked · any key to close",
+        dim(),
+    ));
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -317,7 +433,10 @@ fn new_form(frame: &mut Frame, app: &App, form: &NewForm) {
             Span::styled(" ›", dim()),
         ])
     };
-    let mut lines = vec![Line::from(vec![label(0, "Directory"), Span::raw(form.dir.clone())])];
+    let mut lines = vec![Line::from(vec![
+        label(0, "Directory"),
+        Span::raw(form.dir.clone()),
+    ])];
     let first = form.picked.map_or(0, |p| p.saturating_sub(shown - 1));
     for row in 0..shown {
         let index = first + row;
@@ -325,8 +444,14 @@ fn new_form(frame: &mut Frame, app: &App, form: &NewForm) {
             Some(dir) => {
                 let text = config::tilde(&dir.to_string_lossy());
                 if form.picked == Some(index) {
-                    Line::styled(format!("            ❯ {text}"), Style::new().fg(colour).bold())
-                } else if form.picked.is_none() && index == 0 && form.directory().as_ref() == Some(dir) {
+                    Line::styled(
+                        format!("            ❯ {text}"),
+                        Style::new().fg(colour).bold(),
+                    )
+                } else if form.picked.is_none()
+                    && index == 0
+                    && form.directory().as_ref() == Some(dir)
+                {
                     Line::from(format!("              {text}"))
                 } else {
                     Line::styled(format!("              {text}"), dim())
@@ -338,8 +463,18 @@ fn new_form(frame: &mut Frame, app: &App, form: &NewForm) {
     lines.push(choice(1, STARTS[form.start]));
     lines.push(choice(2, &form.models[form.model]));
     lines.push(choice(3, EFFORTS[form.effort]));
-    lines.push(Line::from(vec![label(4, "Name"), Span::raw(form.name.clone())]));
-    lines.push(choice(5, if form.open { "after starting" } else { "no, stay here" }));
+    lines.push(Line::from(vec![
+        label(4, "Name"),
+        Span::raw(form.name.clone()),
+    ]));
+    lines.push(choice(
+        5,
+        if form.open {
+            "after starting"
+        } else {
+            "no, stay here"
+        },
+    ));
     lines.push(Line::from(""));
     lines.push(Line::styled(
         "   Enter to start · Tab for the next field · ←→ to change · ↑↓ to pick · → to go into · Esc to cancel",
@@ -409,7 +544,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let chars: Vec<char> = buf.chars().collect();
             let tail: String = chars[chars.len().saturating_sub(width)..].iter().collect();
             let lines = vec![
-                Line::from(vec![Span::styled(" ❯ ", Style::new().fg(colour).bold()), Span::raw(tail.clone())]),
+                Line::from(vec![
+                    Span::styled(" ❯ ", Style::new().fg(colour).bold()),
+                    Span::raw(tail.clone()),
+                ]),
                 Line::styled("─".repeat(inner.width as usize), dim()),
                 Line::styled("   Enter to send · Esc to cancel", dim()),
             ];

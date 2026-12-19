@@ -38,7 +38,9 @@ pub struct StartOptions {
 }
 
 fn dir_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "session".into())
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "session".into())
 }
 
 /// Start a Claude Code session in the manager's tmux server. Returns the tmux session name.
@@ -54,14 +56,21 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
         Start::Pick => argv.push("--resume".into()),
         Start::Resume(id) => argv.extend(["--resume".into(), id.clone()]),
     }
-    for (flag, value) in [("--model", &opts.model), ("--effort", &opts.effort), ("--name", &opts.name)]
-    {
+    for (flag, value) in [
+        ("--model", &opts.model),
+        ("--effort", &opts.effort),
+        ("--name", &opts.name),
+    ] {
         if let Some(value) = value.as_ref().filter(|v| !v.trim().is_empty()) {
             argv.extend([flag.to_string(), value.trim().to_string()]);
         }
     }
     argv.extend(opts.extra_args.iter().cloned());
-    let label = opts.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(dir_name(&opts.cwd));
+    let label = opts
+        .name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(dir_name(&opts.cwd));
     let tmux = Tmux::managed(cfg);
     tmux.write_conf(cfg, exe)?;
     let name = tmux.new_session(&label, &opts.cwd, &argv, &[], opts.size)?;
@@ -71,12 +80,21 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
 
 /// Start the manager session: the configured command, else `claude --continue`
 /// (or a new conversation) in the manager directory.
-pub fn start_manager(cfg: &Config, state: &State, exe: &Path, size: Option<(u16, u16)>) -> Result<String> {
+pub fn start_manager(
+    cfg: &Config,
+    state: &State,
+    exe: &Path,
+    size: Option<(u16, u16)>,
+) -> Result<String> {
     let Some(dir) = state.manager_dir(cfg) else {
         bail!("no manager session chosen: select a session and press m, or set [manager] cwd")
     };
-    let mut env: Vec<(String, String)> =
-        cfg.manager.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut env: Vec<(String, String)> = cfg
+        .manager
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     env.push(("CC_MANAGER_ROLE".into(), "manager".into()));
     let tmux = Tmux::managed(cfg);
     tmux.write_conf(cfg, exe)?;
@@ -103,7 +121,9 @@ fn alive(pid: u32) -> bool {
 
 /// Ask a process to exit and wait until it has.
 fn terminate(pid: u32) -> Result<()> {
-    Command::new("kill").args(["-TERM", &pid.to_string()]).status()?;
+    Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(pid) {
         if Instant::now() > deadline {
@@ -141,8 +161,15 @@ pub fn keys_hint(cfg: &Config, full: bool) -> Option<String> {
 ///
 /// A server the manager did not start gets the built-in configuration when it hosts
 /// nothing but Claude Code sessions; a shared server only gets the detach key.
-pub fn prepare_open(cfg: &Config, exe: &Path, session: &Session, all: &[Session]) -> Option<String> {
-    let Host::Tmux { socket, .. } = &session.host else { return keys_hint(cfg, true) };
+pub fn prepare_open(
+    cfg: &Config,
+    exe: &Path,
+    session: &Session,
+    all: &[Session],
+) -> Option<String> {
+    let Host::Tmux { socket, .. } = &session.host else {
+        return keys_hint(cfg, true);
+    };
     let tmux = Tmux::at(socket);
     let hosted = |name: &String| {
         all.iter().any(|s| matches!(&s.host, Host::Tmux { socket: so, session: se, .. } if so == socket && se == name))
@@ -161,9 +188,13 @@ pub fn prepare_open(cfg: &Config, exe: &Path, session: &Session, all: &[Session]
 fn restyle(cfg: &Config, exe: &Path, tmux: &Tmux) -> Result<()> {
     let managed = Tmux::managed(cfg);
     managed.write_conf(cfg, exe)?;
-    let Some(conf) = &managed.conf else { bail!("no configuration") };
+    let Some(conf) = &managed.conf else {
+        bail!("no configuration")
+    };
     // Its own configuration is removed once per server start.
-    let done = tmux.run(["show", "-sv", "@cc-manager-reset"]).unwrap_or_default();
+    let done = tmux
+        .run(["show", "-sv", "@cc-manager-reset"])
+        .unwrap_or_default();
     if done.trim() != "1" {
         tmux.reset_to_defaults()?;
     }
@@ -226,11 +257,18 @@ pub fn close(cfg: &Config, session: &Session) -> Result<()> {
 }
 
 /// Move a session that runs elsewhere into the manager: end it there, resume it here.
-pub fn take_over(cfg: &Config, exe: &Path, session: &Session, size: Option<(u16, u16)>) -> Result<String> {
+pub fn take_over(
+    cfg: &Config,
+    exe: &Path,
+    session: &Session,
+    size: Option<(u16, u16)>,
+) -> Result<String> {
     if matches!(session.host, Host::Managed { .. }) {
         bail!("already managed");
     }
-    let Some(live) = &session.live else { bail!("session is not running") };
+    let Some(live) = &session.live else {
+        bail!("session is not running")
+    };
     terminate(live.pid)?;
     start(
         cfg,

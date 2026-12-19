@@ -13,7 +13,12 @@ fn colour(codes: &[u16], i: &mut usize) -> Option<Color> {
             c
         }
         Some(2) => {
-            let rgb: Vec<u8> = codes.iter().skip(*i + 2).take(3).map(|n| *n as u8).collect();
+            let rgb: Vec<u8> = codes
+                .iter()
+                .skip(*i + 2)
+                .take(3)
+                .map(|n| *n as u8)
+                .collect();
             *i += 4;
             (rgb.len() == 3).then(|| Color::Rgb(rgb[0], rgb[1], rgb[2]))
         }
@@ -26,7 +31,10 @@ fn apply(style: &mut Style, params: &str) {
     let codes: Vec<u16> = if params.is_empty() {
         vec![0]
     } else {
-        params.split([';', ':']).filter_map(|p| p.parse().ok()).collect()
+        params
+            .split([';', ':'])
+            .filter_map(|p| p.parse().ok())
+            .collect()
     };
     let mut i = 0;
     while i < codes.len() {
@@ -112,8 +120,45 @@ pub fn parse(text: &str) -> Vec<Line<'static>> {
         }
         lines.push(Line::from(spans));
     }
-    while lines.last().is_some_and(|l| l.spans.iter().all(|s| s.content.trim().is_empty())) {
+    while lines
+        .last()
+        .is_some_and(|l| l.spans.iter().all(|s| s.content.trim().is_empty()))
+    {
         lines.pop();
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_and_attributes_become_styles() {
+        let lines = parse(
+            "plain \x1b[1;31mred\x1b[0m \x1b[38;5;208mx\x1b[38;2;1;2;3my\x1b[39m z\n\x1b[7mnext\x1b[m\n\n",
+        );
+        assert_eq!(lines.len(), 2);
+        let spans = &lines[0].spans;
+        assert_eq!(spans[0].content, "plain ");
+        assert_eq!(spans[1].content, "red");
+        assert_eq!(spans[1].style.fg, Some(Color::Indexed(1)));
+        assert!(spans[1].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(spans[3].style.fg, Some(Color::Indexed(208)));
+        assert_eq!(spans[4].style.fg, Some(Color::Rgb(1, 2, 3)));
+        assert_eq!(spans[5].style.fg, None);
+        assert!(
+            lines[1].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn other_sequences_are_dropped() {
+        let lines = parse("a\x1b]8;;http://x\x1b\\b\x1b]8;;\x07c\x1b[2Kd");
+        let text: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "abcd");
+    }
 }
