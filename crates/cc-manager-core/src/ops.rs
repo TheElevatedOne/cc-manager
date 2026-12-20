@@ -231,7 +231,12 @@ pub fn open(cfg: &Config, state: &State, exe: &Path, key: &str) -> Result<(Left,
         };
         let hint = prepare_open(cfg, exe, session, &all);
         tmux.take_request();
-        let status = tmux.attach_command(name, hint.as_deref()).status()?;
+        let mut attach = tmux.attach_command(name, hint.as_deref());
+        let status = if crate::relay::wanted(cfg.kitty_keys) {
+            crate::relay::status(attach)?
+        } else {
+            attach.status()?
+        };
         let request = tmux.take_request();
         // The sessions that can be opened, in the order of the dashboard and the bar.
         let ring: Vec<&Session> = all.iter().filter(|s| s.tmux(cfg).is_some()).collect();

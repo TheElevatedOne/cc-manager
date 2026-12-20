@@ -241,8 +241,10 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "libc",
  "serde",
  "serde_json",
+ "signal-hook",
  "toml",
  "ureq",
 ]

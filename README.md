@@ -142,6 +142,12 @@ Every key is pressed on its own, like <kbd>Ctrl</kbd>+<kbd>Q</kbd>. The rule und
 Above an open session is a bar with one tab per session and its status, and the usage limits. A rule under
 it separates it from the session and lists these keys.
 
+In kitty, <kbd>Shift</kbd>+<kbd>Enter</kbd> and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> would reach tmux as a plain
+<kbd>Enter</kbd> and send the prompt: tmux asks the terminal for xterm's modifyOtherKeys, which kitty refuses.
+CC Manager therefore opens sessions through a translator for kitty's own keyboard protocol
+(`kitty_keys`), so both keys start a new line as they do in Claude Code outside tmux. Nothing has to be
+changed in `kitty.conf`.
+
 tmux's own two-step keys also work: press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release it, then press the second key.
 <kbd>n</kbd> and <kbd>p</kbd> are next and previous session, <kbd>[</kbd> scrolls back, <kbd>d</kbd> returns to
 the dashboard and <kbd>Q</kbd> (capital) quits CC Manager without ending a session.
@@ -222,6 +228,7 @@ is in [data/config.example.toml](data/config.example.toml).
 | `shell_key` | `"F2"` | Key that opens a shell in the directory of the session and closes it again |
 | `prev_key` / `next_key` | `"F3"` / `"F4"` | Keys that open the previous / next session from inside a session |
 | `ctrl_enter_newline` | `true` | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> inside a session starts a new line instead of sending the prompt |
+| `kitty_keys` | `true` | In kitty, read its keyboard protocol so that <kbd>Shift</kbd>+<kbd>Enter</kbd> and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> are not a plain <kbd>Enter</kbd>. Other terminals are not affected |
 | `bind_foreign_detach` | `true` | Bind that key also in other tmux servers when you open a session there |
 | `restyle_foreign` | `true` | Give other tmux servers that host only Claude Code sessions the built-in configuration |
 | `tmux_conf` | `"~/.config/cc-manager/tmux.conf"` | Your tmux settings, loaded after the built-in ones |

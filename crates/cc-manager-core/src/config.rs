@@ -26,6 +26,8 @@ pub struct Config {
     pub next_key: String,
     /// Ctrl+Enter inside a session starts a new line instead of sending the prompt.
     pub ctrl_enter_newline: bool,
+    /// In kitty, read its keyboard protocol, so that Shift+Enter and Ctrl+Enter are not a plain Enter.
+    pub kitty_keys: bool,
     /// Also bind the detach key in tmux servers the manager did not start.
     pub bind_foreign_detach: bool,
     /// Replace the configuration of other tmux servers that host only Claude Code
@@ -79,6 +81,7 @@ impl Default for Config {
             prev_key: "F3".into(),
             next_key: "F4".into(),
             ctrl_enter_newline: true,
+            kitty_keys: true,
             bind_foreign_detach: true,
             restyle_foreign: true,
             tmux_conf: "~/.config/cc-manager/tmux.conf".into(),

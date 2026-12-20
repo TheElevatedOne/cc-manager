@@ -23,6 +23,9 @@ next_key = "F4"
 # Ctrl+Enter inside a session starts a new line instead of sending the prompt.
 # Claude Code in tmux would send it; Shift+Enter and Alt+Enter always make a new line.
 ctrl_enter_newline = true
+# In kitty, open sessions through a translator for kitty's keyboard protocol. Without it kitty sends
+# Shift+Enter and Ctrl+Enter to tmux as a plain Enter. Other terminals are not affected.
+kitty_keys = true
 # Bind that key also in tmux servers the manager did not start, when a session there is opened.
 bind_foreign_detach = true
 # Replace the configuration of other tmux servers that host only Claude Code sessions

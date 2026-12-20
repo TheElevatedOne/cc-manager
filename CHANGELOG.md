@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: in kitty, Shift+Enter and Ctrl+Enter inside a session sent the prompt instead of starting a new
+  line. kitty refuses the key reporting tmux asks for, so sessions are now opened through a translator for
+  kitty's keyboard protocol (`kitty_keys`).
+
 ## 0.1.1
 
 - Added: Ctrl+Enter inside a session starts a new line in the prompt instead of sending it.
