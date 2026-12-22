@@ -980,7 +980,7 @@ impl App {
             }
             Act::Restore | Act::Forget => {
                 let restore = act == Act::Restore;
-                let names: Vec<&str> = self.lost.iter().map(|s| s.name.as_str()).collect();
+                let names: Vec<&str> = self.lost.iter().map(|s| s.title()).collect();
                 let (count, names) = (names.len(), names.join(", "));
                 self.mode = Mode::Confirm {
                     text: if restore {

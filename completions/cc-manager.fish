@@ -37,9 +37,9 @@ complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "take-over" -d
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "send" -d 'Type a prompt into a session'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "rename" -d 'Name the tab of a session; Claude Code\'s own name for it stays'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "move" -d 'Move the tab of a session'
-complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "defaults" -d 'Show or set the model and effort that sessions get when their start names none. A switch with /model inside one session does not change them'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "defaults" -d 'Show or set the model and effort of new sessions'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "keys" -d 'List the keys of the dashboard and of a session'
-complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "watch" -d 'Watch the sessions in the background: notifications, and the list of open sessions for after a restart. Started by itself; only one runs'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "watch" -d 'Watch the sessions in the background and send the notifications'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "restart" -d 'Start the program of a failed session again'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "peek" -d 'Print the screen of a session'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "manager" -d 'Show the manager session, or make a session the manager'
@@ -97,12 +97,12 @@ xhigh\t''
 max\t''"
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand defaults" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand defaults" -l reset -d 'Take both from the configuration file again'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand defaults" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand defaults" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand keys" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand keys" -s h -l help -d 'Print help'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand watch" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand watch" -s v -l verbose -d 'Print every notification and why one was not sent'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand watch" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand watch" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand restart" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand restart" -s h -l help -d 'Print help'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -s l -l lines -d 'Number of lines from the bottom of the screen' -r
@@ -139,9 +139,9 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fi
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "send" -d 'Type a prompt into a session'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "rename" -d 'Name the tab of a session; Claude Code\'s own name for it stays'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "move" -d 'Move the tab of a session'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "defaults" -d 'Show or set the model and effort that sessions get when their start names none. A switch with /model inside one session does not change them'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "defaults" -d 'Show or set the model and effort of new sessions'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "keys" -d 'List the keys of the dashboard and of a session'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "watch" -d 'Watch the sessions in the background: notifications, and the list of open sessions for after a restart. Started by itself; only one runs'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "watch" -d 'Watch the sessions in the background and send the notifications'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "restart" -d 'Start the program of a failed session again'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "peek" -d 'Print the screen of a session'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "manager" -d 'Show the manager session, or make a session the manager'

@@ -295,18 +295,25 @@ pub fn dashboard(cfg: &Config) -> Vec<Entry> {
         if pairs.iter().any(|(_, second, _)| *second == binding.act) {
             continue;
         }
+        // An action whose keys were all taken away is left out.
         match pairs.iter().find(|(first, _, _)| *first == binding.act) {
-            Some((first, second, what)) => out.push(entry(
-                format!("{} / {}", show(*first), show(*second)),
-                *what,
-            )),
-            None => out.push(entry(show(binding.act), binding.what)),
+            Some((first, second, what)) => {
+                let (one, other) = (show(*first), show(*second));
+                if !one.is_empty() || !other.is_empty() {
+                    out.push(entry(format!("{one} / {other}"), *what));
+                }
+            }
+            None => {
+                let keys = show(binding.act);
+                if !keys.is_empty() {
+                    out.push(entry(keys, binding.what));
+                }
+            }
         }
         if binding.act == Act::Open {
             out.push(entry("1-9", "open the session with that number"));
         }
     }
-    out.retain(|e| !e.keys.trim_matches([' ', '/']).is_empty());
     out
 }
 
@@ -394,6 +401,10 @@ mod tests {
         let help = dashboard(&cfg);
         assert!(help.iter().any(|e| e.keys == "↑, k / ↓, j"));
         assert!(help.iter().any(|e| e.keys == "b / B"));
+        // A key that is a slash is not mistaken for the separator of a pair.
+        assert!(help.iter().any(|e| e.keys == "/"));
+        // Each action is on one line: alone, or as one half of a pair.
+        assert_eq!(help.len(), DASHBOARD.len() - 5 + 1);
     }
 
     #[test]

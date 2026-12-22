@@ -8,18 +8,35 @@ default_args = []
 # Globs of project directories offered in the new-session dialog and to `cc-manager new`.
 # `*` stands for one directory level, e.g. ["~/workdir/*/*"].
 project_roots = []
+# Manage only the sessions in these directories and below them. Empty: all sessions.
+only_dirs = []
 # Models offered in the new-session dialog.
 models = ["fable", "opus", "sonnet", "haiku"]
+# Model and effort of a session whose start names none. Empty: Claude Code's own, which is what was
+# last chosen with /model in any session. D in the dashboard and `cc-manager defaults` win over these.
+default_model = ""
+default_effort = ""
 
 # Name of the private tmux server that hosts the sessions.
 socket_name = "cc-manager"
 # Key that returns from a session to the dashboard, in tmux notation.
 detach_key = "C-q"
-# Key that opens a shell in the directory of the session, and closes it again.
+# The keys below are pressed inside a session. Each setting can hold several keys, separated by spaces.
+# Key to the shell of the session and back. The shell keeps running.
 shell_key = "F2"
-# Keys that open the previous and the next session from inside a session.
-prev_key = "F3"
-next_key = "F4"
+# Keys that open one more shell, and go to the next shell.
+shell_new_key = "S-F2"
+shell_next_key = "C-F2"
+# Keys that open the previous and the next session.
+prev_key = "F3 C-PPage"
+next_key = "F4 C-NPage"
+# Keys that move the tab of the session to the left and to the right.
+move_left_key = "S-F3"
+move_right_key = "S-F4"
+# Key that names the tab of the session.
+rename_key = "F6"
+# Key that opens the next session that needs you.
+attention_key = "F7"
 # Ctrl+Enter inside a session starts a new line instead of sending the prompt.
 # Claude Code in tmux would send it; Shift+Enter and Alt+Enter always make a new line.
 ctrl_enter_newline = true
@@ -48,6 +65,8 @@ refresh_ms = 1000
 oauth_usage = true
 # Ask for usage only when nothing newer than this many seconds is known.
 usage_refresh_secs = 300
+# Run the watcher in the background: notifications, and the list of open sessions for after a restart.
+watcher = true
 
 [manager]
 # Directory of the manager session. A session running there is the manager.
@@ -61,3 +80,30 @@ env = {}
 grant = true
 # Refuse the manager's commands that start a Claude session in a terminal or a tmux of its own.
 strict = true
+
+[notify]
+# Send notifications at all.
+enabled = true
+# Desktop notifications with notify-send.
+desktop = true
+# A session waits for an answer: a permission, a question, a plan.
+needs_you = true
+# A session has finished a turn that ran for at least min_work_secs seconds.
+finished = true
+min_work_secs = 20
+# The program of a session exited with an error.
+failed = true
+# A session is gone while it worked or waited.
+ended = true
+# Nothing for the session that is on screen in the terminal in use.
+quiet_when_viewing = true
+# Shell command run for every notification, with CCM_EVENT (needs-you, finished, failed, ended),
+# CCM_SESSION, CCM_DIR, CCM_DETAIL and CCM_TEXT in its environment.
+# command = 'echo "$CCM_EVENT|$CCM_SESSION|$CCM_DETAIL" >> ~/claude-sessions.log'
+command = ""
+
+# Keys of the dashboard by action; a value can hold several keys, separated by spaces.
+# `cc-manager keys` lists the actions and their keys. An action left out keeps its keys.
+[keys]
+# close = "x ctrl+w"
+# needs_you = "a tab"

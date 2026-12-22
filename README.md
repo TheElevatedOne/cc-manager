@@ -19,7 +19,12 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 - **[Installation](#installation)**
 - **[Usage](#usage)**
   - [Dashboard keys](#dashboard-keys)
+  - [States](#states)
   - [Inside a session](#inside-a-session)
+  - [Tabs](#tabs)
+  - [Shells](#shells)
+  - [Notifications](#notifications)
+  - [Model and effort](#model-and-effort)
   - [tmux configuration](#tmux-configuration)
   - [The manager session](#the-manager-session)
   - [After a power cut or a restart](#after-a-power-cut-or-a-restart)
@@ -37,16 +42,30 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
   `cc-manager` again and they are back.
 - **Sees every session**: sessions running in other terminals or other tmux servers are listed too, read from
   Claude Code's own registry. A session in another terminal can be taken over with one key.
-- **Per session**: status (`busy`, `idle`, …), model, effort, tokens in the context window, tokens used
-  (input, output, cache writes and reads, subagents), time of the last change, and a live preview of its screen.
+- **Every state**: working, idle, done, failed with its exit code, and *needs you* with the reason
+  (permission prompt, question, plan approval, trust this folder, login). The permission mode is shown next
+  to it, plan mode included.
+- **Per session**: model, effort, tokens in the context window, tokens used (input, output, cache writes and
+  reads, subagents), the last prompt, time of the last change, and a live preview of its screen.
+- **Answer without opening**: a permission prompt or a question is answered from the dashboard, one key goes
+  to the next session that needs you, and a prompt can be sent to several sessions at once.
+- **Notifications**: a desktop notification when a session needs you, has finished a long turn, failed or
+  ended, and a command of your own for a push to a phone.
+- **Tabs like in a browser**: move them with keys or by dragging, and name them without touching the name
+  Claude Code gave the session. Order and names survive a restart.
+- **Shells that stay**: <kbd>F2</kbd> switches between Claude and a shell in the project directory. The shell
+  keeps running in the background, and a session can have several.
+- **Continues where you stopped**: a session started in a directory that has a conversation continues it.
+- **One model and effort**: new sessions get the model and effort set in the manager. `/model` in one session
+  does not change what the next one starts with.
 - **Usage limits**: the 5-hour session and weekly percentages of the account with their reset times, in the
   dashboard and in the bar above every open session.
 - **Manager session**: mark one session as the manager. It is pinned to the top, <kbd>g</kbd> opens it and
   starts it when it is not running.
 - **Recovery**: after a power cut or a restart, one key starts the sessions again that were open, each on
   the conversation it had.
-- **Scriptable**: `cc-manager list|new|send|peek|close` do the same from a shell, so the manager session
-  itself can run the others.
+- **Scriptable**: `cc-manager list|new|send|peek|rename|move|close` do the same from a shell, so the manager
+  session itself can run the others.
 - **No API**: usage comes from the OAuth token Claude Code stores, everything else from files on disk.
 
 ## Requirements
@@ -54,6 +73,7 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 - Linux (process information is read from `/proc`)
 - [Claude Code](https://code.claude.com) 2.1 or newer, logged in
 - tmux 3.4 or newer
+- `notify-send` (libnotify) and a notification daemon, for desktop notifications (optional)
 - Rust 1.88 or newer, to build
 
 ## Installation
@@ -104,30 +124,64 @@ Press <kbd>n</kbd>, type a directory or a few letters of a project you have used
 
 | Key | Action |
 | --- | --- |
-| <kbd>Enter</kbd>, <kbd>l</kbd>, <kbd>1</kbd>–<kbd>9</kbd> | Open the session |
-| <kbd>j</kbd> <kbd>k</kbd>, arrows | Move |
+| <kbd>Enter</kbd>, <kbd>l</kbd>, <kbd>→</kbd>, <kbd>1</kbd>–<kbd>9</kbd> | Open the session |
+| <kbd>↑</kbd> <kbd>k</kbd> / <kbd>↓</kbd> <kbd>j</kbd> | Select the session above / below |
+| <kbd>Home</kbd> / <kbd>End</kbd> | Select the first / the last session |
+| <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>↓</kbd> <kbd>J</kbd> | Move the tab up / down |
 | <kbd>n</kbd> | Start a session: directory, new / continue / pick a conversation, model, effort, name |
-| <kbd>x</kbd> | Close the session. Its conversation stays on disk |
-| <kbd>i</kbd> | Send a prompt to the session without opening it |
-| <kbd>r</kbd> | Rename the session (sends `/rename`) |
+| <kbd>x</kbd>, <kbd>Del</kbd> | Close the session. Its conversation stays on disk |
+| <kbd>r</kbd> | Name the tab |
+| <kbd>s</kbd> | Open the session in its shell |
+| <kbd>i</kbd> | Send a prompt to the session without opening it, or to the marked sessions |
+| <kbd>Space</kbd> | Mark the session; <kbd>Esc</kbd> takes the marks off |
+| <kbd>a</kbd> | Go to the next session that needs you |
+| <kbd>y</kbd> / <kbd>d</kbd> | Answer the question of the session / decline it |
+| <kbd>/</kbd> | Filter the list by name, directory or state; <kbd>Esc</kbd> shows all again |
+| <kbd>M</kbd> | Turn the notifications of the session off and on |
+| <kbd>D</kbd> | Set the model and effort new sessions get |
 | <kbd>g</kbd> | Open the manager session, starting it if needed |
 | <kbd>m</kbd> | Make the session the manager, or stop it being one |
 | <kbd>t</kbd> | Take over a session from another terminal: it is ended there and resumed here |
+| <kbd>b</kbd> / <kbd>B</kbd> | Bring back the sessions that were open before a restart / forget them |
 | <kbd>p</kbd> | Show or hide the preview |
-| <kbd>b</kbd> | Bring back the sessions that were open before a restart; <kbd>B</kbd> forgets them |
 | <kbd>u</kbd> | Read the usage limits now |
-| <kbd>R</kbd> | Refresh the list |
-| <kbd>?</kbd> | Help |
+| <kbd>R</kbd>, <kbd>F5</kbd> | Refresh the list |
+| <kbd>?</kbd>, <kbd>F1</kbd> | Help |
 | <kbd>q</kbd> | Quit. The sessions keep running |
+
+Every key of this table except the digits can be changed under `[keys]` in the configuration file.
+`cc-manager keys` prints the keys as they are set, and the names of the actions.
 
 The mouse works in the list too: the wheel moves, a click selects a session and a click on the selected
 session opens it.
 
-In the list, `★` marks the manager and a green `● done` a session that finished working since you last
-opened it.
-
 In the new-session dialog, <kbd>↑</kbd> <kbd>↓</kbd> pick a suggestion, <kbd>→</kbd> goes into the
 suggested directory, <kbd>Tab</kbd> moves to the next field and <kbd>←</kbd> <kbd>→</kbd> change a choice.
+When the directory has a conversation, **Start** is set to *continue the latest* and says when it was last
+used. When a session already runs on that conversation, the dialog offers to open it instead.
+
+### States
+
+| Shown | Meaning |
+| --- | --- |
+| `· starting` | Claude Code is starting and has not reported yet |
+| `✻ working` | Claude is working. A `!command` and `/compact` count as work too |
+| `● idle` | It waits for your next prompt |
+| `● done` (green) | It finished working since you last opened it |
+| `◆ needs you · …` | It waits for an answer. The reason follows: `permission prompt`, `input needed` (a question with choices), `plan approval`, `trust this folder`, `login`, `first-run setup`, `pick a conversation` |
+| `✗ failed · exit N` | Its program exited with an error. The last output is in the preview and <kbd>Enter</kbd> offers to start it again |
+
+A state Claude Code reports that is not in this table is shown under its own name. The first line of the
+dashboard counts the sessions that work and that need you.
+
+The **Mode** column is the permission mode of the session: `⏸ plan`, `auto`, `accept edits`, `manual` or
+`bypass`. In the list, `★` marks the manager, `✓` a marked session, and the name says when a session has
+shells open or is muted.
+
+On a session that needs you, <kbd>y</kbd> shows its question with the choices, read from its screen. Choose
+one with the arrows and <kbd>Enter</kbd> or press its number; <kbd>Esc</kbd> leaves the question open.
+<kbd>d</kbd> declines it, which presses <kbd>Esc</kbd> in the session. There is no command for this on
+purpose: the manager session cannot approve something for you.
 
 ### Inside a session
 
@@ -136,15 +190,28 @@ Every key is pressed on its own, like <kbd>Ctrl</kbd>+<kbd>Q</kbd>. The rule und
 | Key | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | Back to the dashboard |
-| <kbd>F2</kbd> | Open a shell in the directory of the session. <kbd>F2</kbd> again, or `exit`, closes it and returns to the session |
-| <kbd>F3</kbd> / <kbd>F4</kbd> | Previous / next session, in the order of the dashboard |
+| <kbd>F3</kbd> / <kbd>F4</kbd>, or <kbd>Ctrl</kbd>+<kbd>PageUp</kbd> / <kbd>Ctrl</kbd>+<kbd>PageDown</kbd> | Previous / next session, in the order of the tabs |
+| <kbd>F7</kbd> | The next session that needs you |
+| <kbd>Shift</kbd>+<kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F4</kbd> | Move the tab to the left / right |
+| <kbd>F6</kbd> | Name the tab |
+| <kbd>F2</kbd> | To the shell of the session and back |
+| <kbd>Shift</kbd>+<kbd>F2</kbd> | One more shell |
+| <kbd>Ctrl</kbd>+<kbd>F2</kbd> | The next shell |
 | <kbd>Shift</kbd>+<kbd>PageUp</kbd> | Scroll back; <kbd>q</kbd> leaves scrolling. The mouse wheel works too |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | New line in the prompt, like <kbd>Shift</kbd>+<kbd>Enter</kbd>, instead of sending it |
-| Click on a session in the bar | Open that session |
-| Click on `CC Manager` in the bar | Back to the dashboard |
+| Click on a tab | Open that session |
+| Drag a tab onto another | Move it there |
+| Right click on a tab | Name it |
+| Click on `CC Manager` | Back to the dashboard |
 
-Above an open session is a bar with one tab per session and its status, and the usage limits. A rule under
-it separates it from the session and lists these keys.
+Above an open session is a bar with one tab per session: the mark of its state, `⏸` when it is in plan
+mode, and its name. A tab that needs you is yellow. The usage limits are at the right end of the bar and
+stay there however many tabs there are: when the tabs do not fit, their names are cut first, and after that
+the bar shows the tabs around the current one with the number of hidden tabs at each end (`‹3`, `2›`). A
+click on such a number opens the nearest hidden tab.
+
+A rule under the bar separates it from the session. It lists the keys and, when the session has shells, its
+windows.
 
 In kitty, <kbd>Shift</kbd>+<kbd>Enter</kbd> and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> would reach tmux as a plain
 <kbd>Enter</kbd> and send the prompt: tmux asks the terminal for xterm's modifyOtherKeys, which kitty refuses.
@@ -159,6 +226,78 @@ the dashboard and <kbd>Q</kbd> (capital) quits CC Manager without ending a sessi
 Nothing you do to CC Manager ends a session: not <kbd>q</kbd>, not quitting from inside a session, not closing
 the terminal. Only <kbd>x</kbd>, `cc-manager close` or `/exit` in the session do. Start `cc-manager` again to
 return.
+
+### Tabs
+
+Tabs keep the order you give them, in the dashboard and in the bar: the manager first, then your order. A
+new session is added at the end. Move a tab with <kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> in the
+dashboard, with <kbd>Shift</kbd>+<kbd>F3</kbd> / <kbd>F4</kbd> inside a session, by dragging it in the bar, or
+with `cc-manager move`.
+
+<kbd>r</kbd> gives a tab a name of its own; inside a session <kbd>F6</kbd> or a right click on the tab does
+the same. The name Claude Code gave the session is not changed and stays in the details line of the
+dashboard. An empty name gives the tab Claude Code's name back. A session Claude Code has no topic for yet is
+shown under the name of its directory.
+
+Order and names are kept in `~/.local/state/cc-manager/state.json` and come back with the sessions after a
+restart.
+
+### Shells
+
+<kbd>F2</kbd> inside a session switches to a shell in the directory of the session, and <kbd>F2</kbd> again
+switches back to Claude. The shell is not closed by that: what runs in it keeps running, and its output is
+there when you return.
+
+<kbd>Shift</kbd>+<kbd>F2</kbd> opens one more shell, <kbd>Ctrl</kbd>+<kbd>F2</kbd> goes to the next one, and
+`exit` closes the shell you are in. When a session has shells, the rule under the bar lists its windows, for
+example `claude · zsh · cargo`; click one to go there. In the dashboard <kbd>s</kbd> opens a session in its
+shell. Closing a session closes its shells.
+
+### Notifications
+
+A watcher in the background follows the sessions and tells you when one of them
+
+- needs you: a permission prompt, a question, a plan to approve,
+- has finished a turn that ran for at least 20 seconds (`min_work_secs`),
+- has failed: its program exited with an error,
+- has ended while it worked or waited.
+
+Notifications are sent with `notify-send`, one per session: a newer one replaces the older. The session you
+are looking at in the terminal in use does not tell you that it needs you or has finished, and <kbd>M</kbd>
+in the dashboard turns the notifications of one session off.
+
+The watcher is started by the dashboard, by the bar of an open session and by the commands that start
+sessions, so it also runs when the dashboard is closed. It ends a minute after the last session is gone.
+
+To be told somewhere else, for example on a phone, set a command. It is run with `sh -c` for every
+notification and gets `CCM_EVENT` (`needs-you`, `finished`, `failed` or `ended`), `CCM_SESSION`, `CCM_DIR`,
+`CCM_DETAIL` and `CCM_TEXT` (the whole line) in its environment:
+
+```toml
+[notify]
+command = 'echo "$CCM_EVENT|$CCM_SESSION|$CCM_DETAIL" >> ~/claude-sessions.log'
+```
+
+Any program that takes a text works there, such as KDE Connect, ntfy or a webhook called with `curl`.
+`[notify]` in the [configuration](#configuration) chooses which events notify. To see why a notification
+did not come, stop the watcher and run `cc-manager watch --verbose` in a terminal.
+
+### Model and effort
+
+Claude Code remembers the model and effort you switch to inside a session and starts the next session with
+them. CC Manager keeps its own instead: press <kbd>D</kbd> in the dashboard, or run
+
+```sh
+cc-manager defaults --model opus --effort high
+```
+
+Every session started from CC Manager whose start names no model or effort gets these on its command line,
+which wins over what Claude Code remembered. `/model` inside one session therefore changes that session
+only. `Claude Code's own` in the dashboard, or `none` on the command line, leaves the choice to Claude Code.
+
+What you set this way is kept in `state.json` and wins over `default_model` and `default_effort` of the
+configuration file; `cc-manager defaults --reset` goes back to the file. A manager session with its own
+start command is left as it is.
 
 ### tmux configuration
 
@@ -199,13 +338,14 @@ of this off, `[manager] strict = false` only the refusing.
 CC Manager keeps a list of the sessions that run, in `~/.local/state/cc-manager/sessions.json`. When the
 computer went down while sessions were open, the dashboard says so on its last line the next time it is
 started. <kbd>b</kbd> starts all of them again, each in its directory and on the conversation it had, with
-the model, effort and permission mode it was started with. Sessions that already run again are left out.
-<kbd>B</kbd> forgets them; their conversations stay on disk.
+the model, effort and permission mode it was started with, under the tab name and in the order it had.
+Sessions that already run again are left out, and a session in which nothing was said yet starts a new
+conversation. <kbd>B</kbd> forgets them; their conversations stay on disk.
 
 `cc-manager restore` does the same from the command line, and `cc-manager restore --list` only shows them.
 A session you closed yourself is not brought back, and neither is the manager, which has its own way of
-starting. The list is brought up to date whenever the dashboard is open, a session opened from it is on
-screen, or a `cc-manager` command runs.
+starting. The list is brought up to date by the watcher, and whenever the dashboard is open or a
+`cc-manager` command runs.
 
 ### Command line
 
@@ -219,6 +359,12 @@ Commands:
   close        Close a session; its conversation stays on disk
   take-over    Move a session from another terminal here: it is ended there and resumed here
   send         Type a prompt into a session
+  rename       Name the tab of a session; Claude Code's own name for it stays
+  move         Move the tab of a session
+  defaults     Show or set the model and effort of new sessions
+  keys         List the keys of the dashboard and of a session
+  watch        Watch the sessions in the background and send the notifications
+  restart      Start the program of a failed session again
   peek         Print the screen of a session
   manager      Show the manager session, or make a session the manager
   usage        Show the usage limits of the account
@@ -235,18 +381,28 @@ Options:
 Without a command the dashboard opens.
 ```
 
-A session is named by its tmux name, its Claude Code name, its directory name, its pid or the start of its
-session id.
+A session is named by its tab name, its tmux name, its Claude Code name, its directory name, its pid or the
+start of its session id.
 
 ```sh
-cc-manager new bulwark --continue          # a known project, latest conversation
+cc-manager new bulwark                     # a known project; continues its latest conversation
+cc-manager new bulwark --fresh             # the same project, a new conversation
 cc-manager new ~/code/site -m opus -e high # a directory, with model and effort
 cc-manager list --json                     # everything the dashboard shows
 cc-manager send bulwark "run the tests"    # type a prompt and submit it
 cc-manager peek bulwark -l 20              # the last 20 lines of its screen
+cc-manager rename bulwark Rust rewrite     # name its tab; without a name it gets Claude Code's again
+cc-manager move bulwark first              # left, right, first, last, or a place counted from 1
+cc-manager restart bulwark                 # start a failed session again
 cc-manager close bulwark
 cc-manager usage
 ```
+
+`new` continues the latest conversation of the directory when it has one. When a session already runs in
+that directory it starts a new conversation and says so, because two sessions cannot share one.
+
+In `list --json`, `status` is Claude Code's own word (`busy`, `idle`, `waiting`, …) and `state` what the
+dashboard shows; `waiting_for`, `mode` and `shells` are there too.
 
 ## Configuration
 
@@ -258,11 +414,17 @@ is in [data/config.example.toml](data/config.example.toml).
 | `claude_bin` | `"claude"` | Program started for a session |
 | `default_args` | `[]` | Arguments added to every session started here |
 | `project_roots` | `[]` | Globs of project directories for the dialog and `new`, e.g. `"~/workdir/*/*"` |
+| `only_dirs` | `[]` | Manage only the sessions in these directories and below them. Empty: all sessions |
 | `models` | `["fable", "opus", "sonnet", "haiku"]` | Models offered in the dialog |
+| `default_model` / `default_effort` | `""` | Model and effort of a session whose start names none. Empty: Claude Code's own. <kbd>D</kbd> and `cc-manager defaults` win over them |
 | `socket_name` | `"cc-manager"` | Name of the private tmux server |
 | `detach_key` | `"C-q"` | Key that returns to the dashboard, in tmux notation |
-| `shell_key` | `"F2"` | Key that opens a shell in the directory of the session and closes it again |
-| `prev_key` / `next_key` | `"F3"` / `"F4"` | Keys that open the previous / next session from inside a session |
+| `shell_key` | `"F2"` | Key to the shell of the session and back |
+| `shell_new_key` / `shell_next_key` | `"S-F2"` / `"C-F2"` | Keys that open one more shell / go to the next shell |
+| `prev_key` / `next_key` | `"F3 C-PPage"` / `"F4 C-NPage"` | Keys that open the previous / next session from inside a session. Every key setting can hold several keys, separated by spaces |
+| `move_left_key` / `move_right_key` | `"S-F3"` / `"S-F4"` | Keys that move the tab of the open session |
+| `rename_key` | `"F6"` | Key that names the tab of the open session |
+| `attention_key` | `"F7"` | Key that opens the next session that needs you |
 | `ctrl_enter_newline` | `true` | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> inside a session starts a new line instead of sending the prompt |
 | `kitty_keys` | `true` | In kitty, read its keyboard protocol so that <kbd>Shift</kbd>+<kbd>Enter</kbd> and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> are not a plain <kbd>Enter</kbd>. Other terminals are not affected |
 | `bind_foreign_detach` | `true` | Bind that key also in other tmux servers when you open a session there |
@@ -275,37 +437,60 @@ is in [data/config.example.toml](data/config.example.toml).
 | `refresh_ms` | `1000` | Refresh interval of the dashboard |
 | `oauth_usage` | `true` | Read the usage limits from the account |
 | `usage_refresh_secs` | `300` | Ask for usage only when nothing newer than this is known |
+| `watcher` | `true` | Run the watcher in the background: notifications, and the list of open sessions for after a restart |
 | `[manager] cwd` | unset | Directory of the manager session |
 | `[manager] command` | `[]` | Command that starts the manager session |
 | `[manager] env` | `{}` | Extra environment for the manager session |
 | `[manager] grant` | `true` | Give the manager the right to run `cc-manager` and tell it how, in `.claude/settings.local.json` of its directory |
 | `[manager] strict` | `true` | Refuse the manager's commands that start a session in a terminal or a tmux of its own |
+| `[notify] enabled` | `true` | Send notifications |
+| `[notify] desktop` | `true` | Desktop notifications with `notify-send` |
+| `[notify] needs_you` | `true` | Notify when a session waits for an answer |
+| `[notify] finished` | `true` | Notify when a session has finished a turn |
+| `[notify] min_work_secs` | `20` | A turn shorter than this is not worth a notification |
+| `[notify] failed` | `true` | Notify when the program of a session exits with an error |
+| `[notify] ended` | `true` | Notify when a session is gone while it worked or waited |
+| `[notify] quiet_when_viewing` | `true` | Nothing for the session that is on screen in the terminal in use |
+| `[notify] command` | `""` | Shell command run for every notification, see [Notifications](#notifications) |
+| `[keys]` | `{}` | Dashboard keys by action, such as `close = "x ctrl+w"`. `cc-manager keys` lists the actions |
 
-The manager chosen with <kbd>m</kbd> is kept in `~/.local/state/cc-manager/state.json`, the sessions that
-run in `sessions.json` next to it.
+What you set in the dashboard (the manager, the order and names of the tabs, muted sessions, model and
+effort) is kept in `~/.local/state/cc-manager/state.json`, the sessions that run in `sessions.json` next to
+it.
 
 ## How it works
 
 - **Sessions** come from `~/.claude/sessions/<pid>.json`, which Claude Code writes for every running session.
   The tmux pane of a session is found through the `TMUX` variables of its process.
+- **States** are what Claude Code reports there (`status`, `waitingFor`). What it does not report is read
+  from the screen of the session in tmux: the permission mode in the last line, the question of a session
+  that has not reported yet (trust this folder, login), and the choices of a question.
 - **Model, effort and tokens** are read from the transcripts in `~/.claude/projects/`. Only what was appended
   since the last refresh is parsed.
 - **Usage limits** come from `https://api.anthropic.com/api/oauth/usage` with the token in
   `~/.claude/.credentials.json`. The token is only read and sent to that one address. If a status line script
   caches the limits in `~/.cache/claude-statusline/`, the newer of the two is shown.
 - **Hosting** is done by tmux on the socket `cc-manager`, separate from your own tmux server and its
-  configuration. The server is a daemon of its own, so it outlives the dashboard and the terminal.
+  configuration. The server is a daemon of its own, so it outlives the dashboard and the terminal. Claude
+  runs in the first window of its tmux session, each shell in a further one.
+- **Notifications** come from `cc-manager watch`, one background process that compares the states of the
+  sessions once a second.
 
 ## Limitations
 
-- A session in a plain terminal (not tmux) can be listed and closed, but not opened or previewed. Take it
-  over with <kbd>t</kbd>.
+- A session in a plain terminal (not tmux) can be listed and closed, but not opened, previewed or answered.
+  Take it over with <kbd>t</kbd>.
 - Taking a session over ends the running process first; a response in progress is interrupted.
 - The usage endpoint is not documented by Anthropic and may change. The dashboard then shows what the status
   line cache knows, or `n/a`.
-- Status is what Claude Code reports. A pane where something other than Claude Code runs stays `starting`.
+- The permission mode and the questions are read from the screen of the session. A Claude Code release that
+  words them differently shows `needs you` without its reason, or no mode, until CC Manager follows.
+- Answering from the dashboard works for questions with a list of choices. For anything typed, open the
+  session.
+- A pane where something other than Claude Code runs stays `starting`.
 - A session whose program exits with an error stays in the list as `failed`, with its last output in the
-  preview, until you close it with <kbd>x</kbd>.
+  preview, until you start it again with <kbd>Enter</kbd> or close it with <kbd>x</kbd>.
+- Desktop notifications need `notify-send` and a running notification daemon.
 
 ## License
 

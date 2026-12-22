@@ -33,6 +33,13 @@ pub struct Saved {
     pub place: usize,
 }
 
+impl Saved {
+    /// The name its tab had: the one the user gave it, else Claude Code's.
+    pub fn title(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
@@ -46,7 +53,7 @@ pub struct Record {
 /// What became of the lost sessions when they were brought back.
 #[derive(Debug, Default)]
 pub struct Restored {
-    /// tmux names of the sessions that were started.
+    /// The tab names of the sessions that were started.
     pub started: Vec<String>,
     /// Name and reason of the ones that could not be.
     pub failed: Vec<(String, String)>,
@@ -176,7 +183,7 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
         let cwd = PathBuf::from(&session.cwd);
         if !cwd.is_dir() {
             done.failed
-                .push((session.name, "its directory is gone".into()));
+                .push((session.title().to_string(), "its directory is gone".into()));
             continue;
         }
         // Nothing was said in it yet: there is no conversation to resume, so the
@@ -210,10 +217,11 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
                         state.labels.insert(key, label.clone());
                     }
                 })?;
-                done.started.push(name)
+                done.started.push(session.title().to_string())
             }
             Err(error) => {
-                done.failed.push((session.name.clone(), error.to_string()));
+                done.failed
+                    .push((session.title().to_string(), error.to_string()));
                 kept.push(session);
             }
         }

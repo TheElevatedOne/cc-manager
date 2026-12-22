@@ -111,8 +111,10 @@ enum Cmd {
         #[arg(long, hide = true)]
         bar: bool,
     },
-    /// Show or set the model and effort that sessions get when their start names
-    /// none. A switch with /model inside one session does not change them
+    /// Show or set the model and effort of new sessions
+    ///
+    /// A session gets them when its start names none. A switch with /model inside one
+    /// session does not change them.
     Defaults {
         /// The model, or `none` for Claude Code's own choice
         #[arg(short, long)]
@@ -126,8 +128,10 @@ enum Cmd {
     },
     /// List the keys of the dashboard and of a session
     Keys,
-    /// Watch the sessions in the background: notifications, and the list of open
-    /// sessions for after a restart. Started by itself; only one runs
+    /// Watch the sessions in the background and send the notifications
+    ///
+    /// It also keeps the list of open sessions for after a restart. It is started by
+    /// the dashboard and by the commands that start sessions; only one runs.
     Watch {
         /// Print every notification and why one was not sent
         #[arg(short, long)]
@@ -494,7 +498,12 @@ fn run(cli: Cli) -> Result<()> {
                 println!("no sessions from before a restart");
             } else if list {
                 for session in lost {
-                    println!("{}\t{}\t{}", session.name, session.cwd, session.session_id);
+                    println!(
+                        "{}\t{}\t{}",
+                        session.title(),
+                        session.cwd,
+                        session.session_id
+                    );
                 }
             } else if forget {
                 println!("forgot {} sessions", recovery::forget()?);
