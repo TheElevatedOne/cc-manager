@@ -28,6 +28,9 @@ _cc__manager() {
             cc__manager,completions)
                 cmd="cc__manager__subcmd__completions"
                 ;;
+            cc__manager,defaults)
+                cmd="cc__manager__subcmd__defaults"
+                ;;
             cc__manager,guide)
                 cmd="cc__manager__subcmd__guide"
                 ;;
@@ -36,6 +39,9 @@ _cc__manager() {
                 ;;
             cc__manager,hook)
                 cmd="cc__manager__subcmd__hook"
+                ;;
+            cc__manager,keys)
+                cmd="cc__manager__subcmd__keys"
                 ;;
             cc__manager,list)
                 cmd="cc__manager__subcmd__list"
@@ -85,6 +91,9 @@ _cc__manager() {
             cc__manager__subcmd__help,completions)
                 cmd="cc__manager__subcmd__help__subcmd__completions"
                 ;;
+            cc__manager__subcmd__help,defaults)
+                cmd="cc__manager__subcmd__help__subcmd__defaults"
+                ;;
             cc__manager__subcmd__help,guide)
                 cmd="cc__manager__subcmd__help__subcmd__guide"
                 ;;
@@ -93,6 +102,9 @@ _cc__manager() {
                 ;;
             cc__manager__subcmd__help,hook)
                 cmd="cc__manager__subcmd__help__subcmd__hook"
+                ;;
+            cc__manager__subcmd__help,keys)
+                cmd="cc__manager__subcmd__help__subcmd__keys"
                 ;;
             cc__manager__subcmd__help,list)
                 cmd="cc__manager__subcmd__help__subcmd__list"
@@ -137,7 +149,7 @@ _cc__manager() {
 
     case "${cmd}" in
         cc__manager)
-            opts="-h -V --config --help --version list ls new attach a close take-over send rename move watch peek manager usage restore guide hook status-line completions help"
+            opts="-h -V --config --help --version list ls new attach a close take-over send rename move defaults keys watch peek manager usage restore guide hook status-line completions help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -252,6 +264,51 @@ _cc__manager() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        cc__subcmd__manager__subcmd__defaults)
+            opts="-m -e -h --model --effort --reset --config --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --model)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                -m)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --effort)
+                    COMPREPLY=($(compgen -W "none low medium high xhigh max" -- "${cur}"))
+                    return 0
+                    ;;
+                -e)
+                    COMPREPLY=($(compgen -W "none low medium high xhigh max" -- "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    local oldifs
+                    if [ -n "${IFS+x}" ]; then
+                        oldifs="$IFS"
+                    fi
+                    IFS=$'\n'
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    if [ -n "${oldifs+x}" ]; then
+                        IFS="$oldifs"
+                    fi
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o filenames
+                    fi
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         cc__subcmd__manager__subcmd__guide)
             opts="-h --config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
@@ -282,7 +339,7 @@ _cc__manager() {
             return 0
             ;;
         cc__subcmd__manager__subcmd__help)
-            opts="list new attach close take-over send rename move watch peek manager usage restore guide hook status-line completions help"
+            opts="list new attach close take-over send rename move defaults keys watch peek manager usage restore guide hook status-line completions help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -337,6 +394,20 @@ _cc__manager() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        cc__subcmd__manager__subcmd__help__subcmd__defaults)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         cc__subcmd__manager__subcmd__help__subcmd__guide)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
@@ -366,6 +437,20 @@ _cc__manager() {
             return 0
             ;;
         cc__subcmd__manager__subcmd__help__subcmd__hook)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        cc__subcmd__manager__subcmd__help__subcmd__keys)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -548,6 +633,35 @@ _cc__manager() {
             return 0
             ;;
         cc__subcmd__manager__subcmd__hook)
+            opts="-h --config --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --config)
+                    local oldifs
+                    if [ -n "${IFS+x}" ]; then
+                        oldifs="$IFS"
+                    fi
+                    IFS=$'\n'
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    if [ -n "${oldifs+x}" ]; then
+                        IFS="$oldifs"
+                    fi
+                    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+                        compopt -o filenames
+                    fi
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        cc__subcmd__manager__subcmd__keys)
             opts="-h --config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

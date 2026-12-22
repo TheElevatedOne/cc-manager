@@ -4,7 +4,7 @@
 use super::{App, EFFORTS, InputAction, Mode, NewForm, STARTS};
 use crate::fmt;
 use cc_manager_core::{
-    claude, config,
+    claude, config, keys,
     sessions::Session,
     status::{self, Phase, Tone},
     usage::Meter,
@@ -131,12 +131,12 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
         }
         (None, at) => format!("{} · {}", usage.source, fmt::since(at)),
     };
-    let mut count = match app.sessions.len() {
+    let mut count = match app.all.len() {
         _ if !app.loaded => String::new(),
         1 => "  1 session".into(),
         n => format!("  {n} sessions"),
     };
-    let phases: Vec<Phase> = app.sessions.iter().map(Session::phase).collect();
+    let phases: Vec<Phase> = app.all.iter().map(Session::phase).collect();
     let working = phases.iter().filter(|p| p.working()).count();
     let waiting = phases.iter().filter(|p| p.needs_you()).count();
     if working > 0 {
@@ -211,14 +211,20 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
                 .last_change()
                 .map(|ms| fmt::ago((ms / 1000) as i64))
                 .unwrap_or_default();
-            let number = if i < 9 {
+            let marked = app.marks.contains(&s.key);
+            let number = if marked {
+                "✓".to_string()
+            } else if i < 9 {
                 format!("{}.", i + 1)
             } else {
                 String::new()
             };
             let row = Row::new(vec![
                 Cell::from(Span::styled(if selected { "❯" } else { "" }, pointer)),
-                Cell::from(Span::styled(number, if selected { pointer } else { dim() })),
+                Cell::from(Span::styled(
+                    number,
+                    if selected || marked { pointer } else { dim() },
+                )),
                 Cell::from(Line::from(vec![
                     Span::styled(glyph, style),
                     Span::styled(format!(" {word}"), style),
@@ -283,7 +289,10 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(table, inner);
     if app.loaded && app.sessions.is_empty() && area.height > 1 {
         let hint = Line::styled(
-            "   No Claude Code session is running. Press n to start one.",
+            match app.all.is_empty() {
+                true => "   No Claude Code session is running. Press n to start one.",
+                false => "   No session matches the filter. Esc shows all.",
+            },
             dim(),
         );
         frame.render_widget(
@@ -364,20 +373,47 @@ fn preview(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn footer(frame: &mut Frame, area: Rect, app: &App) {
+    let colour = Style::new().fg(accent(&app.cfg));
+    let shown = format!("{} of {}", app.sessions.len(), app.all.len());
     let line = match &app.flash {
+        _ if matches!(app.mode, Mode::Filter) => {
+            let text = format!("  / {}", app.filter);
+            frame.set_cursor_position((area.x + Line::from(text.as_str()).width() as u16, area.y));
+            Line::from(vec![
+                Span::styled(text, colour),
+                Span::styled(
+                    format!("     {shown} · enter keeps the filter · esc shows all"),
+                    dim(),
+                ),
+            ])
+        }
         Some((text, error, _)) => {
             let colour = if *error { Color::Red } else { Color::Green };
             Line::from(vec![Span::styled("  ● ", colour), Span::raw(text.clone())])
         }
+        None if !app.marks.is_empty() => Line::styled(
+            format!(
+                "  ✓ {} marked · i sends one prompt to them · esc takes the marks off",
+                app.marks.len()
+            ),
+            colour,
+        ),
+        None if !app.filter.is_empty() => Line::styled(
+            format!(
+                "  / {} · {shown} · / to change it · esc shows all",
+                app.filter
+            ),
+            colour,
+        ),
         None if !app.lost.is_empty() => Line::styled(
             format!(
                 "  ↺ {} sessions were open before the restart · b to bring them back · B to forget them",
                 app.lost.len()
             ),
-            Style::new().fg(accent(&app.cfg)),
+            colour,
         ),
         None => Line::styled(
-            "  ? for shortcuts · enter to open · n new · x close · i send · g manager · b bring back after a restart · q quit",
+            "  ? keys · enter open · n new · x close · i send · r name · a needs you · y answer · / filter · q quit",
             dim(),
         ),
     };
@@ -422,57 +458,35 @@ fn option(text: &str, selected: bool, colour: Color) -> Line<'static> {
 }
 
 fn help(frame: &mut Frame, app: &App) {
-    let detach = cc_manager_core::tmux::key_label(&app.cfg.detach_key).to_lowercase();
-    let shell = cc_manager_core::tmux::key_label(&app.cfg.shell_key).to_lowercase();
-    let prev = cc_manager_core::tmux::key_label(&app.cfg.prev_key).to_lowercase();
-    let next = cc_manager_core::tmux::key_label(&app.cfg.next_key).to_lowercase();
-    let keys: [(&str, &str); 20] = [
-        ("enter, l, 1-9", "open the session"),
-        ("j, k, arrows", "move"),
-        ("n", "start a session"),
-        ("x", "close the session; its conversation is kept"),
-        ("i", "send a prompt without opening the session"),
-        ("r", "rename the session"),
-        ("g", "open the manager session, starting it if needed"),
-        ("m", "make the session the manager, or stop it being one"),
-        ("t", "take over a session from another terminal"),
-        ("p", "show or hide the preview"),
-        (
-            "b, B",
-            "bring back the sessions from before a restart, or forget them",
-        ),
-        ("u", "read the usage limits now"),
-        ("R", "refresh the list"),
-        ("q", "quit; the sessions keep running"),
-        ("", ""),
-        (&detach, "inside a session: back to the dashboard"),
-        (
-            &shell,
-            "inside a session: a shell in its directory; again to close it",
-        ),
-        (&prev, "inside a session: the previous session"),
-        (&next, "inside a session: the next session"),
-        (
-            "shift+pgup",
-            "inside a session: scroll back; the mouse wheel works too",
-        ),
-    ];
-    let inner = panel(frame, app, keys.len() as u16 + 2, "Shortcuts");
-    let mut lines: Vec<Line> = keys
-        .iter()
-        .map(|(key, what)| {
+    let (left, right) = (keys::dashboard(&app.cfg), keys::session(&app.cfg));
+    let rows = left.len().max(right.len()) as u16;
+    let inner = panel(frame, app, rows + 3, "Keys");
+    let [first, second] =
+        Layout::horizontal([Constraint::Percentage(54), Constraint::Percentage(46)]).areas(inner);
+    let column = |title: &str, entries: &[keys::Entry]| {
+        let mut lines = vec![Line::styled(format!("   {title}"), dim().bold())];
+        lines.extend(entries.iter().map(|e| {
             Line::from(vec![
-                format!("   {key:<16}").bold(),
-                Span::styled(*what, dim()),
+                format!("   {:<25}", e.keys).bold(),
+                Span::styled(e.what.clone(), dim()),
             ])
-        })
-        .collect();
-    lines.push(Line::from(""));
-    lines.push(Line::styled(
-        "   ★ manager · green ● finished since you last looked · any key to close",
+        }));
+        Paragraph::new(lines)
+    };
+    frame.render_widget(column("In the dashboard", &left), first);
+    frame.render_widget(column("Inside a session", &right), second);
+    let legend = Line::styled(
+        "   ★ manager · ◆ needs you · green ● finished since you last looked · [keys] in the configuration changes the left column · any key to close",
         dim(),
-    ));
-    frame.render_widget(Paragraph::new(lines), inner);
+    );
+    frame.render_widget(
+        Paragraph::new(legend),
+        Rect {
+            y: inner.bottom().saturating_sub(1),
+            height: 1,
+            ..inner
+        },
+    );
 }
 
 fn new_form(frame: &mut Frame, app: &App, form: &NewForm) {
@@ -536,8 +550,28 @@ fn new_form(frame: &mut Frame, app: &App, form: &NewForm) {
     };
     start.push_span(Span::styled(format!("  {why}"), dim()));
     lines.push(start);
-    lines.push(choice(2, &form.models[form.model]));
-    lines.push(choice(3, EFFORTS[form.effort]));
+    let (default_model, default_effort) = app.state.defaults(&app.cfg);
+    // What "default" comes to: the manager's own, see the Defaults form.
+    let with_default = |i: usize, text: &str, chosen: usize, default: Option<String>| {
+        let mut line = choice(i, text);
+        if chosen == 0 {
+            let what = default.unwrap_or_else(|| "Claude Code's own".into());
+            line.push_span(Span::styled(format!("  {what}"), dim()));
+        }
+        line
+    };
+    lines.push(with_default(
+        2,
+        &form.models[form.model],
+        form.model,
+        default_model,
+    ));
+    lines.push(with_default(
+        3,
+        EFFORTS[form.effort],
+        form.effort,
+        default_effort,
+    ));
     lines.push(Line::from(vec![
         label(4, "Name"),
         Span::raw(form.name.clone()),
@@ -612,6 +646,84 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 Line::styled("   Enter to confirm · Esc to cancel", dim()),
             ];
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        }
+        Mode::Filter => {}
+        Mode::Defaults {
+            field,
+            model,
+            effort,
+        } => {
+            let inner = panel(frame, app, 6, "Model and effort of new sessions");
+            let own = |text: &str| match text.is_empty() || text == "default" {
+                true => "Claude Code's own".to_string(),
+                false => text.to_string(),
+            };
+            let row = |i: usize, name: &str, value: String| {
+                let label = match *field == i {
+                    true => Span::styled(format!(" ❯ {name:<8}"), Style::new().fg(colour).bold()),
+                    false => Span::raw(format!("   {name:<8}")),
+                };
+                Line::from(vec![
+                    label,
+                    Span::styled("‹ ", dim()),
+                    Span::raw(value),
+                    Span::styled(" ›", dim()),
+                ])
+            };
+            let models = app.default_models();
+            let lines = vec![
+                row(
+                    0,
+                    "Model",
+                    own(models.get(*model).map_or("", String::as_str)),
+                ),
+                row(
+                    1,
+                    "Effort",
+                    own(EFFORTS.get(*effort).copied().unwrap_or("")),
+                ),
+                Line::from(""),
+                Line::styled(
+                    "   Every session started here gets these, whatever /model in another session saved.",
+                    dim(),
+                ),
+                Line::from(""),
+                Line::styled("   ←/→ to change · Enter to save · Esc to cancel", dim()),
+            ];
+            frame.render_widget(Paragraph::new(lines), inner);
+        }
+        Mode::Answer {
+            key,
+            question,
+            selected,
+        } => {
+            let name = app
+                .all
+                .iter()
+                .find(|s| s.key == *key)
+                .map_or("", |s| s.name.as_str());
+            let height = (question.context.len() + question.choices.len()) as u16 + 5;
+            let inner = panel(frame, app, height, &format!("Answer {name}"));
+            let mut lines: Vec<Line> = question
+                .context
+                .iter()
+                .map(|line| Line::styled(format!(" {line}"), dim()))
+                .collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!(" {}", question.title)).bold());
+            for (i, choice) in question.choices.iter().enumerate() {
+                lines.push(option(
+                    &format!("{}. {}", i + 1, choice.text),
+                    i == *selected,
+                    colour,
+                ));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::styled(
+                "   Enter or its number to answer · Esc to leave it open",
+                dim(),
+            ));
+            frame.render_widget(Paragraph::new(lines), inner);
         }
         Mode::Input { title, buf, action } => {
             let inner = panel(frame, app, 3, title);

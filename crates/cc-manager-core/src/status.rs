@@ -221,37 +221,128 @@ pub fn read_screen(screen: &str) -> Option<&'static str> {
     }
 }
 
-/// The choices of an open question, as `(key to press, text)`: the lines
-/// `❯ 1. Yes` / `  2. No` Claude Code draws.
-pub fn read_choices(screen: &str) -> Vec<(char, String)> {
-    let mut out: Vec<(char, String)> = Vec::new();
-    for line in last_lines(screen, 40) {
-        let text = line
-            .trim_start_matches([' ', '│', '❯', '>', '\u{a0}'])
-            .trim_end();
-        let mut chars = text.chars();
-        let (Some(digit), Some('.'), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
-            continue;
-        };
-        if digit.is_ascii_digit() && digit != '0' && !chars.as_str().trim().is_empty() {
-            out.push((digit, chars.as_str().trim().to_string()));
-        }
-    }
-    out.reverse();
-    // A numbered list in the conversation above is not a question: the choices of
-    // one count up from 1 without a gap.
-    let start = out.iter().rposition(|(d, _)| *d == '1').unwrap_or(0);
-    let mut out = out.split_off(start);
-    let run = out
+/// One answer to an open question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub text: String,
+    /// The keys (tmux names) that give this answer.
+    pub keys: Vec<String>,
+    /// The one the pointer is on.
+    pub current: bool,
+}
+
+/// A question a session has open, read from its screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub title: String,
+    /// The lines above the question: what it is about (the command, the plan).
+    pub context: Vec<String>,
+    pub choices: Vec<Choice>,
+}
+
+/// The question on the screen of a session and its answers, when Claude Code
+/// shows one of its lists: numbered (`❯ 1. Yes` / `  2. No`, answered with the
+/// digit) or plain (`❯ No, exit` / `  Yes, I trust this folder`, answered by
+/// moving the pointer and Enter).
+pub fn read_question(screen: &str) -> Option<Question> {
+    // Oldest first, without the blank lines and the frame of a dialog.
+    let mut lines: Vec<&str> = last_lines(screen, 40);
+    lines.reverse();
+    let clean = |line: &str| {
+        line.trim_matches(|c: char| c.is_whitespace() || c == '│')
+            .to_string()
+    };
+    let numbered = |line: &str| -> Option<(u32, bool, String)> {
+        let text = clean(line);
+        let pointed = text.starts_with('❯') || text.starts_with('>');
+        let text = text.trim_start_matches(['❯', '>']).trim_start();
+        let (digits, rest) = text.split_once(". ")?;
+        let number: u32 = digits.parse().ok().filter(|n| (1..=9).contains(n))?;
+        (!rest.trim().is_empty()).then(|| (number, pointed, rest.trim().to_string()))
+    };
+    // The last run of lines numbered 1, 2, 3 ...; the texts between them belong
+    // to the answer above (a description under an answer).
+    let start = lines
         .iter()
-        .enumerate()
-        .take_while(|(i, (d, _))| d.to_digit(10) == Some(*i as u32 + 1))
-        .count();
-    out.truncate(run);
-    if out.len() < 2 {
-        out.clear();
+        .rposition(|l| numbered(l).is_some_and(|n| n.0 == 1));
+    let (first, choices) = match start {
+        Some(start) => {
+            let mut choices = Vec::new();
+            for line in &lines[start..] {
+                match numbered(line) {
+                    Some((n, pointed, text)) if n as usize == choices.len() + 1 => {
+                        choices.push(Choice {
+                            text,
+                            keys: vec![n.to_string()],
+                            current: pointed,
+                        })
+                    }
+                    Some(_) => break,
+                    None => {}
+                }
+            }
+            (start, choices)
+        }
+        None => {
+            // A plain list: the lines above "enter to confirm", one with the pointer.
+            let hint = lines
+                .iter()
+                .rposition(|l| l.to_lowercase().contains("enter to confirm"))?;
+            let pointer = lines[..hint]
+                .iter()
+                .rposition(|l| clean(l).starts_with('❯'))?;
+            // The other answers stand in the column of the pointed one.
+            let column = |line: &str| {
+                let text = line.replace('❯', " ");
+                text.chars().position(|c| !c.is_whitespace() && c != '│')
+            };
+            let wanted = column(lines[pointer]);
+            let mut first = pointer;
+            while first > 0 && column(lines[first - 1]) == wanted && pointer - first < 8 {
+                first -= 1;
+            }
+            let hint = (pointer + 1..hint)
+                .find(|i| column(lines[*i]) != wanted)
+                .unwrap_or(hint);
+            let at = (pointer - first) as isize;
+            let choices = lines[first..hint]
+                .iter()
+                .enumerate()
+                .map(|(i, line)| {
+                    let steps = i as isize - at;
+                    let step = if steps < 0 { "Up" } else { "Down" };
+                    let mut keys = vec![step.to_string(); steps.unsigned_abs()];
+                    keys.push("Enter".into());
+                    Choice {
+                        text: clean(line).trim_start_matches('❯').trim().to_string(),
+                        keys,
+                        current: i as isize == at,
+                    }
+                })
+                .collect();
+            (first, choices)
+        }
+    };
+    if choices.len() < 2 {
+        return None;
     }
-    out
+    let title_at = (first.saturating_sub(6)..first)
+        .rev()
+        .find(|i| clean(lines[*i]).ends_with('?'));
+    let title = title_at.map_or_else(|| "Choose".to_string(), |i| clean(lines[i]));
+    // Rules and frames say nothing.
+    let drawn = |line: &str| line.chars().all(|c| !c.is_alphanumeric());
+    let above = title_at.unwrap_or(first);
+    let context = lines[above.saturating_sub(10)..above]
+        .iter()
+        .filter(|l| !drawn(l))
+        .map(|l| clean(l))
+        .collect();
+    Some(Question {
+        title,
+        context,
+        choices,
+    })
 }
 
 #[cfg(test)]
@@ -348,15 +439,36 @@ mod tests {
     }
 
     #[test]
-    fn choices_are_read() {
-        let got = read_choices(PERMISSION);
-        assert_eq!(got.len(), 4);
-        assert_eq!(got[0], ('1', "Yes".to_string()));
-        assert_eq!(got[3], ('4', "No".to_string()));
+    fn questions_are_read() {
+        let got = read_question(PERMISSION).unwrap();
+        assert_eq!(got.title, "Do you want to proceed?");
+        assert_eq!(got.context, ["Bash command", "touch a.txt"]);
+        assert_eq!(got.choices.len(), 4);
+        assert_eq!(got.choices[0].text, "Yes");
+        assert!(got.choices[0].current && !got.choices[3].current);
+        assert_eq!(got.choices[3].keys, ["4"]);
         // The numbered list of the plan above the question is left out.
-        let got = read_choices(PLAN);
-        assert_eq!(got.len(), 3);
-        assert_eq!(got[0].1, "Yes, and use auto mode");
-        assert!(read_choices("❯ hello\n  1. only one\n").is_empty());
+        let got = read_question(PLAN).unwrap();
+        assert_eq!(got.title, "Would you like to proceed?");
+        assert_eq!(got.choices.len(), 3);
+        assert_eq!(got.choices[0].text, "Yes, and use auto mode");
+        // An answer can have a description under it.
+        let ask = "  Tea or coffee?\n  ❯ 1. Tea\n       Hot\n    2. Coffee\n       Black\n    3. Type something else\n  ↑/↓ to navigate\n";
+        let got = read_question(ask).unwrap();
+        assert_eq!(got.title, "Tea or coffee?");
+        assert_eq!(got.choices.len(), 3);
+        assert!(read_question("❯ hello\n  1. only one\n").is_none());
+        assert!(read_question("❯ hello\n").is_none());
+    }
+
+    #[test]
+    fn plain_lists_are_answered_with_the_pointer() {
+        let trust = " Trust this folder?\n /tmp/x\n Files here can run code without asking. Learn more\n ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel\n";
+        let got = read_question(trust).unwrap();
+        assert_eq!(got.choices.len(), 2);
+        assert_eq!(got.choices[0].text, "No, exit");
+        assert_eq!(got.choices[0].keys, ["Enter"]);
+        assert_eq!(got.choices[1].text, "Yes, I trust this folder");
+        assert_eq!(got.choices[1].keys, ["Down", "Enter"]);
     }
 }

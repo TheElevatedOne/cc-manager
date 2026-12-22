@@ -132,6 +132,25 @@ _arguments "${_arguments_options[@]}" : \
 ':to -- left, right, first, last, or the place counted from 1:_default' \
 && ret=0
 ;;
+(defaults)
+_arguments "${_arguments_options[@]}" : \
+'-m+[The model, or \`none\` for Claude Code'\''s own choice]:MODEL:_default' \
+'--model=[The model, or \`none\` for Claude Code'\''s own choice]:MODEL:_default' \
+'-e+[The effort, or \`none\` for Claude Code'\''s own choice]:EFFORT:(none low medium high xhigh max)' \
+'--effort=[The effort, or \`none\` for Claude Code'\''s own choice]:EFFORT:(none low medium high xhigh max)' \
+'--config=[Configuration file]:FILE:_files' \
+'(-m --model -e --effort)--reset[Take both from the configuration file again]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(keys)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (watch)
 _arguments "${_arguments_options[@]}" : \
 '--config=[Configuration file]:FILE:_files' \
@@ -253,6 +272,14 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(defaults)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(keys)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (watch)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -315,6 +342,8 @@ _cc-manager_commands() {
 'send:Type a prompt into a session' \
 'rename:Name the tab of a session; Claude Code'\''s own name for it stays' \
 'move:Move the tab of a session' \
+'defaults:Show or set the model and effort that sessions get when their start names none. A switch with /model inside one session does not change them' \
+'keys:List the keys of the dashboard and of a session' \
 'watch:Watch the sessions in the background\: notifications, and the list of open sessions for after a restart. Started by itself; only one runs' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
@@ -343,6 +372,11 @@ _cc-manager__subcmd__completions_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager completions commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__defaults_commands] )) ||
+_cc-manager__subcmd__defaults_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager defaults commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__guide_commands] )) ||
 _cc-manager__subcmd__guide_commands() {
     local commands; commands=()
@@ -359,6 +393,8 @@ _cc-manager__subcmd__help_commands() {
 'send:Type a prompt into a session' \
 'rename:Name the tab of a session; Claude Code'\''s own name for it stays' \
 'move:Move the tab of a session' \
+'defaults:Show or set the model and effort that sessions get when their start names none. A switch with /model inside one session does not change them' \
+'keys:List the keys of the dashboard and of a session' \
 'watch:Watch the sessions in the background\: notifications, and the list of open sessions for after a restart. Started by itself; only one runs' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
@@ -387,6 +423,11 @@ _cc-manager__subcmd__help__subcmd__completions_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help completions commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__help__subcmd__defaults_commands] )) ||
+_cc-manager__subcmd__help__subcmd__defaults_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help defaults commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__help__subcmd__guide_commands] )) ||
 _cc-manager__subcmd__help__subcmd__guide_commands() {
     local commands; commands=()
@@ -401,6 +442,11 @@ _cc-manager__subcmd__help__subcmd__help_commands() {
 _cc-manager__subcmd__help__subcmd__hook_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help hook commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__keys_commands] )) ||
+_cc-manager__subcmd__help__subcmd__keys_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help keys commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__help__subcmd__list_commands] )) ||
 _cc-manager__subcmd__help__subcmd__list_commands() {
@@ -466,6 +512,11 @@ _cc-manager__subcmd__help__subcmd__watch_commands() {
 _cc-manager__subcmd__hook_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager hook commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__keys_commands] )) ||
+_cc-manager__subcmd__keys_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager keys commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__list_commands] )) ||
 _cc-manager__subcmd__list_commands() {

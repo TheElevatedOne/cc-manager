@@ -6,10 +6,12 @@ mod ui;
 use anyhow::Result;
 use cc_manager_core::{
     config::{self, Config, Place, State},
+    keys::{self, Act},
     notify,
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Host, Session, StatsCache},
+    status,
     tmux::Tmux,
     usage::{self, Usage},
 };
@@ -137,6 +139,8 @@ enum Action {
 
 enum InputAction {
     Send(String),
+    /// The same prompt to every marked session.
+    SendMany(Vec<String>),
     Rename(String),
 }
 
@@ -154,6 +158,20 @@ enum Mode {
         action: InputAction,
     },
     New(Box<NewForm>),
+    /// Typing the filter of the list.
+    Filter,
+    /// Choosing the model and the effort new sessions get.
+    Defaults {
+        field: usize,
+        model: usize,
+        effort: usize,
+    },
+    /// Choosing the answer to the question a session has open.
+    Answer {
+        key: String,
+        question: status::Question,
+        selected: usize,
+    },
 }
 
 const STARTS: [&str; 3] = [
@@ -332,6 +350,16 @@ struct App {
     /// Session to move the selection to once it shows up in the list.
     pending_select: Option<String>,
     pruner: sessions::Pruner,
+    /// Every session; `sessions` holds the ones the filter lets through.
+    all: Vec<Session>,
+    /// Words a session must contain to be listed.
+    filter: String,
+    /// Sessions marked to receive one prompt together.
+    marks: HashSet<String>,
+    /// Sessions the user closed here: their going is no news.
+    closing: HashSet<String>,
+    /// The keys of the dashboard and what they do.
+    keymap: HashMap<String, Act>,
     /// Session to open again once the dialog on screen is done: the dialog was
     /// asked for from inside it.
     reopen: Option<String>,
@@ -359,10 +387,21 @@ impl App {
     }
 
     fn set_sessions(&mut self, mut list: Vec<Session>) {
-        self.lost = recovery::observe(&self.cfg, &self.state, &list);
         // The commands and the keys of the bar change the saved state too.
         self.state = State::load();
+        self.lost = recovery::observe(&self.cfg, &self.state, &list);
         self.pruner.run(&list);
+        // A session that went by itself is told once.
+        let gone: Vec<String> = self
+            .all
+            .iter()
+            .filter(|old| !list.iter().any(|s| s.key == old.key))
+            .filter(|old| !self.closing.remove(&old.key))
+            .map(|old| old.name.clone())
+            .collect();
+        if self.loaded && !gone.is_empty() {
+            self.info(format!("{} ended", gone.join(", ")));
+        }
         sessions::arrange(&mut list, &self.cfg, &self.state);
         let mut key = self.current().map(|s| s.key.clone());
         if let Some(wanted) = &self.pending_select
@@ -384,12 +423,162 @@ impl App {
         self.last_status
             .retain(|k, _| list.iter().any(|s| s.key == *k));
         self.attention.retain(|k| list.iter().any(|s| s.key == *k));
-        self.sessions = list;
+        self.marks.retain(|k| list.iter().any(|s| s.key == *k));
+        self.sessions = list.iter().filter(|s| self.passes(s)).cloned().collect();
+        self.all = list;
         self.loaded = true;
         if let Some(i) = key.and_then(|k| self.sessions.iter().position(|s| s.key == k)) {
             self.selected = i;
         }
         self.select(self.selected as isize);
+    }
+
+    /// Whether the filter lets a session through: every word of it must be in
+    /// the name, the directory, the state, the mode or the model.
+    fn passes(&self, session: &Session) -> bool {
+        let text = format!(
+            "{} {} {} {} {} {}",
+            session.name,
+            session.own_name,
+            session.cwd,
+            session.phase().label(),
+            session.mode().map(|m| m.label()).unwrap_or(""),
+            session.stats.model.as_deref().unwrap_or(""),
+        )
+        .to_lowercase();
+        self.filter
+            .to_lowercase()
+            .split_whitespace()
+            .all(|word| text.contains(word))
+    }
+
+    /// Order, name and filter the sessions again after one of those changed.
+    fn rearrange(&mut self) {
+        let list = std::mem::take(&mut self.all);
+        // Nothing went: the list is the same.
+        let loaded = std::mem::replace(&mut self.loaded, false);
+        self.set_sessions(list);
+        self.loaded = loaded;
+    }
+
+    /// Select the next session that waits for an answer.
+    fn next_waiting(&mut self) {
+        let count = self.sessions.len();
+        let found = (1..=count)
+            .map(|step| (self.selected + step) % count)
+            .find(|i| self.sessions[*i].phase().needs_you());
+        match found {
+            Some(index) => self.select(index as isize),
+            None => self.info("no session needs you"),
+        }
+    }
+
+    /// The models the defaults can be: Claude Code's own choice first.
+    fn default_models(&self) -> Vec<String> {
+        let mut models = vec![String::new()];
+        models.extend(self.cfg.models.iter().cloned());
+        // One set by hand in the configuration or with the command stays choosable.
+        if let Some(model) = self
+            .state
+            .defaults(&self.cfg)
+            .0
+            .filter(|m| !models.contains(m))
+        {
+            models.push(model);
+        }
+        models
+    }
+
+    fn ask_defaults(&mut self) {
+        let (model, effort) = self.state.defaults(&self.cfg);
+        let at = |list: &[String], value: Option<String>| {
+            list.iter()
+                .position(|item| Some(item) == value.as_ref())
+                .unwrap_or(0)
+        };
+        let efforts: Vec<String> = EFFORTS.iter().map(|e| e.to_string()).collect();
+        self.mode = Mode::Defaults {
+            field: 0,
+            model: at(&self.default_models(), model),
+            effort: at(&efforts, effort),
+        };
+    }
+
+    fn save_defaults(&mut self, model: usize, effort: usize) {
+        let model = self
+            .default_models()
+            .get(model)
+            .cloned()
+            .unwrap_or_default();
+        // The first effort stands for Claude Code's own choice.
+        let effort = match effort {
+            0 => String::new(),
+            n => EFFORTS.get(n).map(|e| e.to_string()).unwrap_or_default(),
+        };
+        let saved = State::update(|state| {
+            state.default_model = Some(model.clone());
+            state.default_effort = Some(effort.clone());
+            state.clone()
+        });
+        let own = |value: &str| match value.is_empty() {
+            true => "Claude Code's own".to_string(),
+            false => value.to_string(),
+        };
+        match saved {
+            Ok(state) => {
+                self.state = state;
+                self.info(format!(
+                    "new sessions get model {} and effort {}",
+                    own(&model),
+                    own(&effort)
+                ));
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    /// Read the question the selected session has open and offer its answers.
+    fn ask_answer(&mut self) {
+        let Some(session) = self.current() else {
+            return;
+        };
+        if !session.phase().needs_you() {
+            return self.info("this session does not wait for an answer");
+        }
+        let Some((tmux, _, pane)) = session.tmux(&self.cfg) else {
+            return self.error("this session runs in another terminal");
+        };
+        let question = tmux
+            .capture(pane, false, false)
+            .ok()
+            .and_then(|screen| status::read_question(&screen));
+        match question {
+            Some(question) => {
+                self.mode = Mode::Answer {
+                    key: session.key.clone(),
+                    selected: question.choices.iter().position(|c| c.current).unwrap_or(0),
+                    question,
+                }
+            }
+            None => self.error("its question cannot be read here: open the session with enter"),
+        }
+    }
+
+    /// Press keys in a session.
+    fn press(&mut self, key: &str, keys: &[String], done: &str) {
+        let Some(session) = self.all.iter().find(|s| s.key == key) else {
+            return;
+        };
+        let Some((tmux, _, pane)) = session.tmux(&self.cfg) else {
+            return self.error("this session runs in another terminal");
+        };
+        let mut args = vec!["send-keys", "-t", pane];
+        args.extend(keys.iter().map(String::as_str));
+        match tmux.run(args) {
+            Ok(_) => self.info(format!("{done} {}", session.name)),
+            Err(e) => self.error(e),
+        }
+        self.shared.refresh.store(true, Relaxed);
     }
 
     fn select(&mut self, index: isize) {
@@ -495,12 +684,11 @@ impl App {
             return self.info("the manager stays first");
         }
         let key = session.key.clone();
-        let shown = sessions::movable(&self.sessions, &self.cfg, &self.state);
+        let shown = sessions::movable(&self.all, &self.cfg, &self.state);
         if let Err(e) = State::update(|state| state.place(&shown, &key, &to)) {
             return self.error(e);
         }
-        let list = std::mem::take(&mut self.sessions);
-        self.set_sessions(list);
+        self.rearrange();
     }
 
     fn enter_index(&mut self, term: &mut DefaultTerminal, index: usize) {
@@ -559,8 +747,7 @@ impl App {
         if let Err(e) = role::sync(&self.cfg, &self.exe, &self.state, before.as_deref()) {
             self.error(e);
         }
-        let list = std::mem::take(&mut self.sessions);
-        self.set_sessions(list);
+        self.rearrange();
     }
 
     fn run_action(&mut self, term: &mut DefaultTerminal, action: Action) {
@@ -590,9 +777,11 @@ impl App {
         };
         let result = match action {
             Action::Close(_) => {
+                self.closing.insert(session.key.clone());
                 ops::close(&self.cfg, &session).map(|_| format!("closed {}", session.name))
             }
             Action::TakeOver(_) => {
+                self.closing.insert(session.key.clone());
                 ops::take_over(&self.cfg, &self.exe, &session, self.session_size()).map(|name| {
                     self.pending_select = Some(format!("managed:{name}"));
                     format!("{} now runs here as {name}", session.name)
@@ -608,23 +797,30 @@ impl App {
     }
 
     fn run_input(&mut self, action: InputAction, text: String) {
-        let (key, line) = match action {
-            InputAction::Send(key) => (key, text),
+        let keys = match action {
+            InputAction::Send(key) => vec![key],
+            InputAction::SendMany(keys) => keys,
             InputAction::Rename(key) => return self.rename(&key, &text),
         };
-        if line.trim().is_empty() {
+        if text.trim().is_empty() {
             return;
         }
-        let Some(session) = self.sessions.iter().find(|s| s.key == key) else {
-            return;
-        };
-        let Some((tmux, _, pane)) = session.tmux(&self.cfg) else {
-            return;
-        };
-        match tmux.send_text(pane, &line, true) {
-            Ok(()) => self.info(format!("sent to {}", session.name)),
-            Err(e) => self.error(e),
+        let (mut sent, mut failed) = (Vec::new(), Vec::new());
+        for session in self.all.iter().filter(|s| keys.contains(&s.key)) {
+            let Some((tmux, _, pane)) = session.tmux(&self.cfg) else {
+                continue;
+            };
+            match tmux.send_text(pane, &text, true) {
+                Ok(()) => sent.push(session.name.clone()),
+                Err(e) => failed.push(format!("{}: {e}", session.name)),
+            }
         }
+        self.marks.clear();
+        match failed.is_empty() {
+            true => self.info(format!("sent to {}", sent.join(", "))),
+            false => self.error(format!("not sent to {}", failed.join("; "))),
+        }
+        self.shared.refresh.store(true, Relaxed);
     }
 
     fn submit_new(&mut self, term: &mut DefaultTerminal, form: &NewForm) -> bool {
@@ -679,22 +875,36 @@ impl App {
 
     fn key_normal(&mut self, term: &mut DefaultTerminal, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // What no configuration changes: Ctrl+C, Esc, and a digit for a session.
         match key.code {
-            KeyCode::Char('c') if ctrl => self.quit = true,
-            KeyCode::Char('q') => self.quit = true,
-            KeyCode::Char('J') => self.move_current(Place::Right),
-            KeyCode::Char('K') => self.move_current(Place::Left),
-            KeyCode::Down if shift => self.move_current(Place::Right),
-            KeyCode::Up if shift => self.move_current(Place::Left),
-            KeyCode::Char('j') | KeyCode::Down => self.select(self.selected as isize + 1),
-            KeyCode::Char('k') | KeyCode::Up => self.select(self.selected as isize - 1),
-            KeyCode::Char('r') => {
+            KeyCode::Char('c') if ctrl => return self.quit = true,
+            KeyCode::Esc if !self.marks.is_empty() => return self.marks.clear(),
+            KeyCode::Esc if !self.filter.is_empty() => {
+                self.filter.clear();
+                return self.rearrange();
+            }
+            KeyCode::Esc => return,
+            KeyCode::Char(c @ '1'..='9') if key.modifiers.is_empty() => {
+                return self.enter_index(term, c as usize - '1' as usize);
+            }
+            _ => {}
+        }
+        let Some(act) = key_name(&key).and_then(|name| self.keymap.get(&name).copied()) else {
+            return;
+        };
+        match act {
+            Act::Quit => self.quit = true,
+            Act::MoveDown => self.move_current(Place::Right),
+            Act::MoveUp => self.move_current(Place::Left),
+            Act::Down => self.select(self.selected as isize + 1),
+            Act::Up => self.select(self.selected as isize - 1),
+            Act::Defaults => self.ask_defaults(),
+            Act::Name => {
                 if let Some(key) = self.current().map(|s| s.key.clone()) {
                     self.ask_name(&key);
                 }
             }
-            KeyCode::Char('M') => {
+            Act::Mute => {
                 let Some(session) = self.current() else {
                     return;
                 };
@@ -710,7 +920,7 @@ impl App {
                 }
                 self.state = State::load();
             }
-            KeyCode::Char('s') => {
+            Act::Shell => {
                 let Some(session) = self.current().cloned() else {
                     return;
                 };
@@ -719,27 +929,24 @@ impl App {
                     Err(e) => self.error(e),
                 }
             }
-            KeyCode::Home => self.select(0),
-            KeyCode::End => self.select(isize::MAX),
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
-                self.enter_index(term, self.selected)
-            }
-            KeyCode::Char(c @ '1'..='9') => self.enter_index(term, c as usize - '1' as usize),
-            KeyCode::Char('n') => {
+            Act::First => self.select(0),
+            Act::Last => self.select(isize::MAX),
+            Act::Open => self.enter_index(term, self.selected),
+            Act::New => {
                 let mut form = Box::new(NewForm::new(&self.cfg));
                 form.look(&self.sessions);
                 self.mode = Mode::New(form);
             }
-            KeyCode::Char('g') => self.enter_manager(term),
-            KeyCode::Char('m') => self.toggle_manager(),
-            KeyCode::Char('p') => self.show_preview = !self.show_preview,
-            KeyCode::Char('u') => {
+            Act::OpenManager => self.enter_manager(term),
+            Act::MakeManager => self.toggle_manager(),
+            Act::Preview => self.show_preview = !self.show_preview,
+            Act::Usage => {
                 self.shared.refresh_usage.store(true, Relaxed);
                 self.info("reading usage");
             }
-            KeyCode::Char('R') | KeyCode::F(5) => self.shared.refresh.store(true, Relaxed),
-            KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
-            KeyCode::Char('b' | 'B') if self.lost.is_empty() => {
+            Act::Refresh => self.shared.refresh.store(true, Relaxed),
+            Act::Help => self.mode = Mode::Help,
+            Act::Restore | Act::Forget if self.lost.is_empty() => {
                 let saved = recovery::Record::load().open.len();
                 let saved = match saved {
                     1 => "1 running session is saved".to_string(),
@@ -749,24 +956,25 @@ impl App {
                     "nothing to bring back yet · {saved} for the next restart"
                 ));
             }
-            KeyCode::Char(key @ ('b' | 'B')) => {
+            Act::Restore | Act::Forget => {
+                let restore = act == Act::Restore;
                 let names: Vec<&str> = self.lost.iter().map(|s| s.name.as_str()).collect();
                 let (count, names) = (names.len(), names.join(", "));
                 self.mode = Mode::Confirm {
-                    text: if key == 'b' {
+                    text: if restore {
                         format!("Bring back {count} sessions from before the restart? {names}")
                     } else {
                         format!("Forget {count} sessions from before the restart? {names}")
                     },
-                    yes: key == 'b',
-                    action: if key == 'b' {
+                    yes: restore,
+                    action: if restore {
                         Action::Restore
                     } else {
                         Action::Forget
                     },
                 };
             }
-            KeyCode::Char('x') | KeyCode::Delete => {
+            Act::Close => {
                 let Some(s) = self.current() else { return };
                 let mut text = format!("Close {}?", s.name);
                 if s.status() == "busy" {
@@ -789,7 +997,7 @@ impl App {
                     action: Action::Close(s.key.clone()),
                 };
             }
-            KeyCode::Char('t') => {
+            Act::TakeOver => {
                 let Some(s) = self.current() else { return };
                 if matches!(s.host, Host::Managed { .. }) {
                     return self.info("already managed");
@@ -807,7 +1015,20 @@ impl App {
                     action: Action::TakeOver(s.key.clone()),
                 };
             }
-            KeyCode::Char('i') => {
+            Act::Send if !self.marks.is_empty() => {
+                let marked: Vec<&Session> = self
+                    .all
+                    .iter()
+                    .filter(|s| self.marks.contains(&s.key))
+                    .collect();
+                let names: Vec<&str> = marked.iter().map(|s| s.name.as_str()).collect();
+                self.mode = Mode::Input {
+                    title: format!("Send to {} sessions: {}", names.len(), names.join(", ")),
+                    buf: String::new(),
+                    action: InputAction::SendMany(marked.iter().map(|s| s.key.clone()).collect()),
+                };
+            }
+            Act::Send => {
                 let Some(s) = self.current() else { return };
                 if s.tmux(&self.cfg).is_none() {
                     return self.error("this session runs in another terminal");
@@ -818,7 +1039,30 @@ impl App {
                     action: InputAction::Send(s.key.clone()),
                 };
             }
-            _ => {}
+            Act::Mark => {
+                let Some(s) = self.current() else { return };
+                if s.tmux(&self.cfg).is_none() {
+                    return self.error("this session runs in another terminal");
+                }
+                let key = s.key.clone();
+                if !self.marks.remove(&key) {
+                    self.marks.insert(key);
+                }
+                self.select(self.selected as isize + 1);
+            }
+            Act::Filter => self.mode = Mode::Filter,
+            Act::NeedsYou => self.next_waiting(),
+            Act::Answer => self.ask_answer(),
+            Act::Decline => {
+                let Some(session) = self.current() else {
+                    return;
+                };
+                if !session.phase().needs_you() {
+                    return self.info("this session does not wait for an answer");
+                }
+                let key = session.key.clone();
+                self.press(&key, &["Escape".to_string()], "declined in");
+            }
         }
     }
 
@@ -935,6 +1179,88 @@ impl App {
                 }
             },
             Mode::New(form) => self.key_new(term, key, form),
+            Mode::Defaults {
+                field,
+                model,
+                effort,
+            } => {
+                let models = self.default_models().len();
+                let turn = |value: usize, count: usize, forward: bool| match forward {
+                    true => (value + 1) % count,
+                    false => (value + count - 1) % count,
+                };
+                let (mut field, mut model, mut effort) = (field, model, effort);
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Char('c') if ctrl => return,
+                    KeyCode::Enter => return self.save_defaults(model, effort),
+                    KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => {
+                        field = 1 - field
+                    }
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
+                        let forward = key.code != KeyCode::Left;
+                        match field {
+                            0 => model = turn(model, models, forward),
+                            _ => effort = turn(effort, EFFORTS.len(), forward),
+                        }
+                    }
+                    _ => {}
+                }
+                self.mode = Mode::Defaults {
+                    field,
+                    model,
+                    effort,
+                };
+            }
+            Mode::Filter => {
+                match key.code {
+                    KeyCode::Enter => return,
+                    KeyCode::Esc => self.filter.clear(),
+                    KeyCode::Char('c') if ctrl => self.filter.clear(),
+                    KeyCode::Char('u') if ctrl => self.filter.clear(),
+                    KeyCode::Backspace if self.filter.is_empty() => return,
+                    KeyCode::Backspace => drop(self.filter.pop()),
+                    KeyCode::Char(c) if !ctrl => self.filter.push(c),
+                    KeyCode::Up | KeyCode::Down => {
+                        let step = if key.code == KeyCode::Up { -1 } else { 1 };
+                        self.select(self.selected as isize + step);
+                    }
+                    _ => {}
+                }
+                let done =
+                    matches!(key.code, KeyCode::Esc) || (ctrl && key.code == KeyCode::Char('c'));
+                self.rearrange();
+                if !done {
+                    self.mode = Mode::Filter;
+                }
+            }
+            Mode::Answer {
+                key: session,
+                question,
+                selected,
+            } => {
+                let count = question.choices.len();
+                let pick = match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Char('c') if ctrl => return,
+                    KeyCode::Enter => Some(selected),
+                    KeyCode::Char(c @ '1'..='9') => Some(c as usize - '1' as usize),
+                    _ => None,
+                };
+                if let Some(choice) = pick.and_then(|i| question.choices.get(i)) {
+                    return self.press(&session, &choice.keys, "answered");
+                }
+                let selected = match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => (selected + count - 1) % count,
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => (selected + 1) % count,
+                    _ => selected,
+                };
+                self.mode = Mode::Answer {
+                    key: session,
+                    question,
+                    selected,
+                };
+            }
         }
     }
 
@@ -969,6 +1295,10 @@ impl App {
         let text = text.replace(['\n', '\r'], " ");
         match &mut self.mode {
             Mode::Input { buf, .. } => buf.push_str(&text),
+            Mode::Filter => {
+                self.filter.push_str(text.trim());
+                self.rearrange();
+            }
             Mode::New(form) if form.field == 0 => {
                 form.dir.push_str(text.trim());
                 form.suggest();
@@ -1013,6 +1343,47 @@ impl App {
     }
 }
 
+/// A key as `[keys]` of the configuration writes it: `x`, `J`, `enter`,
+/// `shift+up`, `ctrl+w`, `f5`. A capital letter says Shift by itself.
+fn key_name(key: &KeyEvent) -> Option<String> {
+    let name = match key.code {
+        KeyCode::Char(' ') => "space".to_string(),
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::Enter => "enter".into(),
+        KeyCode::Tab | KeyCode::BackTab => "tab".into(),
+        KeyCode::Up => "up".into(),
+        KeyCode::Down => "down".into(),
+        KeyCode::Left => "left".into(),
+        KeyCode::Right => "right".into(),
+        KeyCode::Home => "home".into(),
+        KeyCode::End => "end".into(),
+        KeyCode::PageUp => "pgup".into(),
+        KeyCode::PageDown => "pgdn".into(),
+        KeyCode::Delete => "del".into(),
+        KeyCode::Insert => "ins".into(),
+        KeyCode::Backspace => "backspace".into(),
+        KeyCode::F(n) => format!("f{n}"),
+        _ => return None,
+    };
+    let has = |modifier| key.modifiers.contains(modifier);
+    let shift = match key.code {
+        KeyCode::Char(_) => false,
+        KeyCode::BackTab => true,
+        _ => has(KeyModifiers::SHIFT),
+    };
+    let mut out = String::new();
+    for (held, prefix) in [
+        (has(KeyModifiers::CONTROL), "ctrl+"),
+        (has(KeyModifiers::ALT), "alt+"),
+        (shift, "shift+"),
+    ] {
+        if held {
+            out.push_str(prefix);
+        }
+    }
+    Some(out + &name)
+}
+
 fn enter_screen() -> DefaultTerminal {
     let mut term = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
@@ -1036,6 +1407,8 @@ pub fn run(cfg: Config) -> Result<()> {
         tmux.configure(&cfg, &exe)?;
     }
     notify::ensure_watcher(&cfg, &exe);
+    // A mistake in `[keys]` is told before the screen is taken.
+    let keymap: HashMap<String, Act> = keys::keymap(&cfg)?.into_iter().collect();
     let shared = Arc::new(Shared::default());
     let (tx, rx) = mpsc::channel();
     {
@@ -1067,6 +1440,11 @@ pub fn run(cfg: Config) -> Result<()> {
         attention: HashSet::new(),
         pending_select: None,
         pruner: sessions::Pruner::default(),
+        all: Vec::new(),
+        filter: String::new(),
+        marks: HashSet::new(),
+        closing: HashSet::new(),
+        keymap,
         reopen: None,
         started: Instant::now(),
         list_top: std::cell::Cell::new(0),

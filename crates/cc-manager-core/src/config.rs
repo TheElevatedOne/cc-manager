@@ -19,6 +19,11 @@ pub struct Config {
     pub project_roots: Vec<String>,
     /// Models offered in the new-session dialog.
     pub models: Vec<String>,
+    /// Model and effort every session gets that names none at its start. Empty:
+    /// what Claude Code itself would take. The dashboard (`D`) and
+    /// `cc-manager defaults` can set other values, which then win over these.
+    pub default_model: String,
+    pub default_effort: String,
     /// Name of the tmux server socket that hosts managed sessions.
     pub socket_name: String,
     /// Key (tmux notation) that returns from a session to the dashboard.
@@ -67,6 +72,9 @@ pub struct Config {
     pub oauth_usage: bool,
     pub manager: ManagerConfig,
     pub notify: NotifyConfig,
+    /// Keys of the dashboard, by action: `close = "x del"`. `cc-manager keys`
+    /// lists the actions and the keys they have.
+    pub keys: BTreeMap<String, String>,
     /// Keep a small background process that watches the sessions: it sends the
     /// notifications and notes which sessions are open, for after a restart.
     pub watcher: bool,
@@ -152,6 +160,8 @@ impl Default for Config {
             models: ["fable", "opus", "sonnet", "haiku"]
                 .map(String::from)
                 .to_vec(),
+            default_model: String::new(),
+            default_effort: String::new(),
             socket_name: "cc-manager".into(),
             detach_key: "C-q".into(),
             shell_key: "F2".into(),
@@ -177,6 +187,7 @@ impl Default for Config {
             oauth_usage: true,
             manager: ManagerConfig::default(),
             notify: NotifyConfig::default(),
+            keys: BTreeMap::new(),
             watcher: true,
             file: None,
         }
@@ -271,6 +282,12 @@ pub struct State {
     /// Sessions that send no notifications.
     #[serde(default)]
     pub muted: BTreeSet<String>,
+    /// Model and effort for new sessions as set in the manager. An empty text
+    /// means Claude Code's own choice; nothing here means the configuration file.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
 }
 
 /// Where a session is moved to.
@@ -320,6 +337,23 @@ impl State {
         let out = change(&mut state);
         state.save()?;
         Ok(out)
+    }
+
+    /// The model and the effort a session gets when its start names none.
+    /// Passed on the command line, they win over what `/model` in some session
+    /// made Claude Code save as its default.
+    pub fn defaults(&self, cfg: &Config) -> (Option<String>, Option<String>) {
+        let pick = |set: &Option<String>, configured: &str| {
+            set.clone()
+                .unwrap_or_else(|| configured.to_string())
+                .split_whitespace()
+                .next()
+                .map(str::to_string)
+        };
+        (
+            pick(&self.default_model, &cfg.default_model),
+            pick(&self.default_effort, &cfg.default_effort),
+        )
     }
 
     /// Drop everything remembered about a session that is gone.
@@ -413,6 +447,25 @@ mod state_tests {
         assert!(!state.place(&shown, "c", &Place::Onto("x".into())));
         assert!(state.place(&shown, "c", &Place::At(99)));
         assert_eq!(state.order, keys(&["d", "a", "b", "c"]));
+    }
+
+    #[test]
+    fn defaults_come_from_the_manager_then_the_file() {
+        let cfg = Config {
+            default_model: "fable".into(),
+            ..Config::default()
+        };
+        let mut state = State::default();
+        assert_eq!(state.defaults(&cfg), (Some("fable".into()), None));
+        state.default_model = Some("opus".into());
+        state.default_effort = Some("high".into());
+        assert_eq!(
+            state.defaults(&cfg),
+            (Some("opus".into()), Some("high".into()))
+        );
+        // Set to nothing in the manager: Claude Code decides, whatever the file says.
+        state.default_model = Some(String::new());
+        assert_eq!(state.defaults(&cfg).0, None);
     }
 
     #[test]

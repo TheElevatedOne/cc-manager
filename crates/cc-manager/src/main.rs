@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use cc_manager_core::{
     claude,
     config::{self, Config, Place, State},
-    notify,
+    keys, notify,
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Session, StatsCache},
@@ -111,6 +111,21 @@ enum Cmd {
         #[arg(long, hide = true)]
         bar: bool,
     },
+    /// Show or set the model and effort that sessions get when their start names
+    /// none. A switch with /model inside one session does not change them
+    Defaults {
+        /// The model, or `none` for Claude Code's own choice
+        #[arg(short, long)]
+        model: Option<String>,
+        /// The effort, or `none` for Claude Code's own choice
+        #[arg(short, long, value_parser = ["none", "low", "medium", "high", "xhigh", "max"])]
+        effort: Option<String>,
+        /// Take both from the configuration file again
+        #[arg(long, conflicts_with_all = ["model", "effort"])]
+        reset: bool,
+    },
+    /// List the keys of the dashboard and of a session
+    Keys,
     /// Watch the sessions in the background: notifications, and the list of open
     /// sessions for after a restart. Started by itself; only one runs
     Watch,
@@ -605,6 +620,57 @@ fn run(cli: Cli) -> Result<()> {
             }
             let key = found.key.clone();
             State::update(|state| state.place(&shown, &key, &place))?;
+            Ok(())
+        }
+        Cmd::Defaults {
+            model,
+            effort,
+            reset,
+        } => {
+            // `none` is kept as an empty text: Claude Code decides.
+            let given = |value: Option<String>| value.map(|v| v.replace("none", ""));
+            let (model, effort) = (given(model), given(effort));
+            let state = State::update(|state| {
+                if reset {
+                    (state.default_model, state.default_effort) = (None, None);
+                }
+                if model.is_some() {
+                    state.default_model = model.clone();
+                }
+                if effort.is_some() {
+                    state.default_effort = effort.clone();
+                }
+                state.clone()
+            })?;
+            let (model, effort) = state.defaults(&cfg);
+            let line = |what: &str, value: Option<String>, set: &Option<String>| {
+                let from = match set {
+                    Some(_) => "set in the manager",
+                    None => "from the configuration file",
+                };
+                let value = value.unwrap_or_else(|| "Claude Code's own".into());
+                println!("{what:<7}{value}  ({from})");
+            };
+            line("model", model, &state.default_model);
+            line("effort", effort, &state.default_effort);
+            Ok(())
+        }
+        Cmd::Keys => {
+            let print = |title: &str, entries: Vec<keys::Entry>| {
+                println!("{title}");
+                for entry in entries {
+                    println!("  {:<26}{}", entry.keys, entry.what);
+                }
+            };
+            keys::keymap(&cfg)?;
+            print("In the dashboard", keys::dashboard(&cfg));
+            println!();
+            print("Inside a session", keys::session(&cfg));
+            println!();
+            println!("Actions for [keys] in the configuration file:");
+            for binding in keys::DASHBOARD {
+                println!("  {:<14}{:<16}{}", binding.name, binding.keys, binding.what);
+            }
             Ok(())
         }
         Cmd::Watch => {

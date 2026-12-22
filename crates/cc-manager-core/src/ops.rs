@@ -56,9 +56,26 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
         Start::Pick => argv.push("--resume".into()),
         Start::Resume(id) => argv.extend(["--resume".into(), id.clone()]),
     }
+    // A start that names no model or effort gets the manager's. On the command
+    // line they win over what a switch in some session made Claude Code save.
+    let (default_model, default_effort) = State::load().defaults(cfg);
+    let named = |flag: &str| {
+        let with_value = format!("{flag}=");
+        opts.extra_args
+            .iter()
+            .chain(&cfg.default_args)
+            .any(|a| a == flag || a.starts_with(&with_value))
+    };
+    let or_default = |own: &Option<String>, default: Option<String>, flag: &str| {
+        own.clone()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| default.filter(|_| !named(flag)))
+    };
+    let model = or_default(&opts.model, default_model, "--model");
+    let effort = or_default(&opts.effort, default_effort, "--effort");
     for (flag, value) in [
-        ("--model", &opts.model),
-        ("--effort", &opts.effort),
+        ("--model", &model),
+        ("--effort", &effort),
         ("--name", &opts.name),
     ] {
         if let Some(value) = value.as_ref().filter(|v| !v.trim().is_empty()) {
@@ -106,11 +123,17 @@ pub fn start_manager(
     let tmux = Tmux::managed(cfg);
     tmux.write_conf(cfg, exe)?;
     let name = if cfg.manager.command.is_empty() {
-        let has_history = crate::projects::recent().contains(&dir);
         let mut argv = vec![cfg.claude_bin.clone()];
         argv.extend(cfg.default_args.iter().cloned());
-        if has_history {
+        if crate::projects::last_conversation(&dir).is_some() {
             argv.push("--continue".into());
+        }
+        // The manager's own model and effort, as for every session.
+        let (model, effort) = state.defaults(cfg);
+        for (flag, value) in [("--model", model), ("--effort", effort)] {
+            if let Some(value) = value.filter(|_| !cfg.default_args.iter().any(|a| a == flag)) {
+                argv.extend([flag.to_string(), value]);
+            }
         }
         tmux.new_session(&dir_name(&dir), &dir, &argv, &env, size)?
     } else {
@@ -119,6 +142,7 @@ pub fn start_manager(
         tmux.new_session(&dir_name(&dir), &dir, &argv, &env, size)?
     };
     tmux.configure(cfg, exe)?;
+    crate::notify::ensure_watcher(cfg, exe);
     Ok(name)
 }
 
