@@ -59,7 +59,8 @@ pub struct Pane {
     pub shell: bool,
 }
 
-const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_dead_status}\t#{@cc-shell}\t#{pane_current_path}";
+// A pane whose program has exited has no current path: the directory of its session stands in.
+const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_dead_status}\t#{@cc-shell}\t#{?pane_current_path,#{pane_current_path},#{session_path}}";
 
 impl Tmux {
     /// The server that hosts the sessions started by the manager.

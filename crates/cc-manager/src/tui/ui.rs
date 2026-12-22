@@ -170,6 +170,15 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(vec![title, Line::from(spans)]), area);
 }
 
+/// The columns of a row that are shown.
+fn shown<T>(columns: Vec<T>, show: &[bool; 12]) -> Vec<T> {
+    columns
+        .into_iter()
+        .zip(show)
+        .filter_map(|(column, on)| on.then_some(column))
+        .collect()
+}
+
 fn table(frame: &mut Frame, area: Rect, app: &App) {
     app.list_top.set(area.y + 1);
     app.list_rows.set(area.height.saturating_sub(1));
@@ -188,13 +197,10 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
         "Changed",
     ];
     let pointer = Style::new().fg(accent(&app.cfg)).bold();
-    let rows: Vec<Row> = app
+    let names: Vec<Line> = app
         .sessions
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let selected = i == app.selected;
-            let (glyph, style, word) = status(app, s);
+        .map(|s| {
             let mut name = vec![Span::raw(s.name.clone())];
             if s.is_manager(&app.cfg, &app.state) {
                 name.push(Span::styled(" ★", Style::new().fg(accent(&app.cfg))));
@@ -207,6 +213,62 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
             if app.state.muted.contains(&s.key) {
                 name.push(Span::styled(" · muted", dim()));
             }
+            Line::from(name)
+        })
+        .collect();
+    // The status and the name are as wide as their longest text, within reason; the
+    // directory has what is left. Where that is too little, a session that waits
+    // shows only what it waits for (its mark and colour already say that it does),
+    // and after that the columns a narrow terminal can do without are left out.
+    let word = |s: &Session, short: bool| match (short, s.phase()) {
+        (true, Phase::NeedsYou(what)) => what,
+        _ => status(app, s).2,
+    };
+    let status_want = |short: bool| {
+        let longest = app.sessions.iter().map(|s| word(s, short).chars().count());
+        (longest.max().unwrap_or(0) + 2).clamp(10, 34) as u16
+    };
+    let name_want = names
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
+        .clamp(10, 44) as u16;
+    // Pointer, number, status, name, mode, model, effort, context, tokens, directory,
+    // host, changed. A width of 0 is worked out below.
+    const WIDTHS: [u16; 12] = [1, 2, 0, 0, 12, 12, 6, 7, 7, 0, 8, 7];
+    const DIRECTORY: usize = 9;
+    // Given up in this order: host, changed, tokens, effort, context, model.
+    const SPARE: [usize; 6] = [10, 11, 8, 6, 7, 5];
+    let mut show = [true; 12];
+    // What the status, the name and the directory have between them.
+    let room = |show: &[bool; 12]| {
+        let shown = show.iter().filter(|on| **on).count() as u16;
+        let fixed: u16 = (0..12).filter(|i| show[*i]).map(|i| WIDTHS[i]).sum();
+        area.width
+            .saturating_sub(2 + fixed + shown.saturating_sub(1))
+    };
+    let short = status_want(false) + name_want + 14 > room(&show);
+    let status_width = status_want(short);
+    let enough = status_width + name_want.min(26);
+    if enough > room(&show) {
+        show[DIRECTORY] = false;
+        for column in SPARE {
+            if enough <= room(&show) {
+                break;
+            }
+            show[column] = false;
+        }
+    }
+    let name_width = name_want.min(room(&show).saturating_sub(status_width).max(10));
+    let rows: Vec<Row> = app
+        .sessions
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let selected = i == app.selected;
+            let (glyph, style, _) = status(app, s);
+            let word = word(s, short);
             let changed = s
                 .last_change()
                 .map(|ms| fmt::ago((ms / 1000) as i64))
@@ -219,7 +281,7 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
             } else {
                 String::new()
             };
-            let row = Row::new(vec![
+            let cells = vec![
                 Cell::from(Span::styled(if selected { "❯" } else { "" }, pointer)),
                 Cell::from(Span::styled(
                     number,
@@ -229,7 +291,7 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
                     Span::styled(glyph, style),
                     Span::styled(format!(" {word}"), style),
                 ])),
-                Cell::from(Line::from(name)),
+                Cell::from(names[i].clone()),
                 Cell::from(match s.mode() {
                     // Plan mode stands out: nothing is changed while it is on.
                     Some(mode @ status::Mode::Plan) => Span::styled(
@@ -252,34 +314,21 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
                 Cell::from(Span::styled(config::tilde(&s.cwd), dim())),
                 Cell::from(Span::styled(s.host_label(), dim())),
                 Cell::from(Span::styled(changed, dim())),
-            ]);
+            ];
+            let row = Row::new(shown(cells, &show));
             if selected { row.bold() } else { row }
         })
         .collect();
-    // The status column is as wide as its longest text, within reason.
-    let status_width = app
-        .sessions
-        .iter()
-        .map(|s| status(app, s).2.chars().count() + 2)
-        .max()
-        .unwrap_or(0)
-        .clamp(10, 34) as u16;
-    let widths = [
-        Constraint::Length(1),
-        Constraint::Length(2),
-        Constraint::Length(status_width),
-        Constraint::Fill(3),
-        Constraint::Length(12),
-        Constraint::Length(12),
-        Constraint::Length(6),
-        Constraint::Length(7),
-        Constraint::Length(7),
-        Constraint::Fill(4),
-        Constraint::Length(8),
-        Constraint::Length(7),
-    ];
-    let table = Table::new(rows, widths)
-        .header(Row::new(head).style(dim()))
+    let widths: Vec<Constraint> = (0..12)
+        .map(|column| match column {
+            2 => Constraint::Length(status_width),
+            3 => Constraint::Length(name_width),
+            DIRECTORY => Constraint::Fill(1),
+            other => Constraint::Length(WIDTHS[other]),
+        })
+        .collect();
+    let table = Table::new(rows, shown(widths, &show))
+        .header(Row::new(shown(head.to_vec(), &show)).style(dim()))
         .column_spacing(1);
     let inner = Rect {
         x: area.x + 1,

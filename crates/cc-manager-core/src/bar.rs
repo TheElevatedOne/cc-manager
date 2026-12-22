@@ -121,12 +121,19 @@ pub fn layout(tabs: &[Tab], room: usize, accent: &str) -> String {
     if lo > 0 {
         out.push_str(&marker(&tabs[..lo], lo, format!("‹{lo} ")));
     }
-    // On a very narrow terminal even the current tab is cut to what there is.
     let cap = match used + markers(lo, hi) > room {
+        // On a very narrow terminal even the current tab is cut to what there is.
         true => room
             .saturating_sub(markers(lo, hi) + 6 + tabs[current].glyph_width)
             .max(2),
-        false => WINDOW_CAP,
+        // The room no further tab fits into goes to the names of the tabs shown.
+        false => (WINDOW_CAP..=CAPS[1])
+            .rev()
+            .find(|cap| {
+                let shown: usize = tabs[lo..=hi].iter().map(|t| tab_width(t, *cap)).sum();
+                shown + markers(lo, hi) <= room
+            })
+            .unwrap_or(WINDOW_CAP),
     };
     for (i, tab) in tabs.iter().enumerate().take(hi + 1).skip(lo) {
         out.push_str(&draw(tab, i + 1, cap, accent));
@@ -217,6 +224,15 @@ mod tests {
                 assert!(bar.contains("#[fg=yellow bold]‹"));
             }
         }
+        // Room that no further tab fits into is used for longer names.
+        let long: Vec<String> = (1..=9)
+            .map(|i| format!("a session with a long name {i}"))
+            .collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        let bar = layout(&tabs(&long, 4), 100, "red");
+        assert!(drawn_width(&bar) <= 100, "{}", drawn_width(&bar));
+        // Three tabs fit; cut to 16 columns they would leave 17 unused.
+        assert_eq!(bar.matches("a session with a lon…").count(), 3, "{bar}");
         // Very narrow: still within the room, still the current tab.
         let bar = layout(&tabs(&names, 5), 34, "red");
         assert!(drawn_width(&bar) <= 34, "{}", drawn_width(&bar));

@@ -155,6 +155,10 @@ Every key of this table except the digits can be changed under `[keys]` in the c
 The mouse works in the list too: the wheel moves, a click selects a session and a click on the selected
 session opens it.
 
+The status and the name of a session are never cut as long as there is room: on a narrow terminal the
+directory goes first, then the host, the time of the last change, the tokens, the effort, the context and
+the model.
+
 In the new-session dialog, <kbd>↑</kbd> <kbd>↓</kbd> pick a suggestion, <kbd>→</kbd> goes into the
 suggested directory, <kbd>Tab</kbd> moves to the next field and <kbd>←</kbd> <kbd>→</kbd> change a choice.
 When the directory has a conversation, **Start** is set to *continue the latest* and says when it was last

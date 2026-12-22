@@ -122,6 +122,8 @@ jobs:
           sleep 2
           ccm list | grep -q "broken.*failed"
           ccm peek broken | grep -q broken
+          # Its program is gone, its directory is still known.
+          ccm list --json | grep -q "\"cwd\": \"$dir\""
           # It can be started again, and fails again.
           ccm restart broken
           ccm list | grep -q "broken.*starting"
