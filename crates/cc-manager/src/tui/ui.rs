@@ -135,6 +135,7 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
     };
     let title = Line::from(vec![
         Span::styled(" ✻ CC Manager", Style::new().fg(accent(&app.cfg)).bold()),
+        Span::styled(concat!(" ", env!("CARGO_PKG_VERSION")), dim()),
         Span::styled(count, dim()),
     ]);
     let mut spans = vec![Span::raw("   ")];
@@ -327,7 +328,7 @@ fn footer(frame: &mut Frame, area: Rect, app: &App) {
             Style::new().fg(accent(&app.cfg)),
         ),
         None => Line::styled(
-            "  ? for shortcuts · enter to open · n new · x close · i send · g manager · q quit, sessions keep running",
+            "  ? for shortcuts · enter to open · n new · x close · i send · g manager · b bring back after a restart · q quit",
             dim(),
         ),
     };

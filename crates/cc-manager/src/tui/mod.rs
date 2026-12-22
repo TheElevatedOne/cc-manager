@@ -272,6 +272,11 @@ impl NewForm {
     }
 }
 
+/// How long a notice stays on the last line: a result is read at a glance, an
+/// error needs the time to be read through.
+const INFO_SHOWN: Duration = Duration::from_millis(2500);
+const ERROR_SHOWN: Duration = Duration::from_secs(6);
+
 struct App {
     cfg: Config,
     state: State,
@@ -574,7 +579,14 @@ impl App {
             KeyCode::Char('R') | KeyCode::F(5) => self.shared.refresh.store(true, Relaxed),
             KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
             KeyCode::Char('b' | 'B') if self.lost.is_empty() => {
-                self.info("no sessions from before a restart");
+                let saved = recovery::Record::load().open.len();
+                let saved = match saved {
+                    1 => "1 running session is saved".to_string(),
+                    n => format!("{n} running sessions are saved"),
+                };
+                self.info(format!(
+                    "nothing to bring back yet · {saved} for the next restart"
+                ));
             }
             KeyCode::Char(key @ ('b' | 'B')) => {
                 let names: Vec<&str> = self.lost.iter().map(|s| s.name.as_str()).collect();
@@ -819,7 +831,7 @@ impl App {
             if self
                 .flash
                 .as_ref()
-                .is_some_and(|f| f.2.elapsed() > Duration::from_secs(6))
+                .is_some_and(|f| f.2.elapsed() > if f.1 { ERROR_SHOWN } else { INFO_SHOWN })
             {
                 self.flash = None;
             }
