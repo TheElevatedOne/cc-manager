@@ -319,6 +319,13 @@ fn footer(frame: &mut Frame, area: Rect, app: &App) {
             let colour = if *error { Color::Red } else { Color::Green };
             Line::from(vec![Span::styled("  ● ", colour), Span::raw(text.clone())])
         }
+        None if !app.lost.is_empty() => Line::styled(
+            format!(
+                "  ↺ {} sessions were open before the restart · b to bring them back · B to forget them",
+                app.lost.len()
+            ),
+            Style::new().fg(accent(&app.cfg)),
+        ),
         None => Line::styled(
             "  ? for shortcuts · enter to open · n new · x close · i send · g manager · q quit, sessions keep running",
             dim(),
@@ -369,7 +376,7 @@ fn help(frame: &mut Frame, app: &App) {
     let shell = cc_manager_core::tmux::key_label(&app.cfg.shell_key).to_lowercase();
     let prev = cc_manager_core::tmux::key_label(&app.cfg.prev_key).to_lowercase();
     let next = cc_manager_core::tmux::key_label(&app.cfg.next_key).to_lowercase();
-    let keys: [(&str, &str); 19] = [
+    let keys: [(&str, &str); 20] = [
         ("enter, l, 1-9", "open the session"),
         ("j, k, arrows", "move"),
         ("n", "start a session"),
@@ -380,6 +387,10 @@ fn help(frame: &mut Frame, app: &App) {
         ("m", "make the session the manager, or stop it being one"),
         ("t", "take over a session from another terminal"),
         ("p", "show or hide the preview"),
+        (
+            "b, B",
+            "bring back the sessions from before a restart, or forget them",
+        ),
         ("u", "read the usage limits now"),
         ("R", "refresh the list"),
         ("q", "quit; the sessions keep running"),

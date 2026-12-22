@@ -35,6 +35,52 @@ pub struct LiveSession {
     pub proc_start: Option<String>,
 }
 
+/// Options worth giving a session again when it is started anew, and whether each takes a value. A
+/// prompt given on the command line must not be sent a second time, so everything else is dropped.
+const KEPT_OPTIONS: &[(&str, bool)] = &[
+    ("--model", true),
+    ("--effort", true),
+    ("--name", true),
+    ("-n", true),
+    ("--permission-mode", true),
+    ("--settings", true),
+    ("--agent", true),
+    ("--dangerously-skip-permissions", false),
+    ("--allow-dangerously-skip-permissions", false),
+];
+
+/// The options of a Claude Code command line that are kept when the session is started again.
+pub fn kept_args(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut rest = words.iter().skip(1);
+    while let Some(word) = rest.next() {
+        let name = word.split('=').next().unwrap_or(word);
+        let Some((_, takes_value)) = KEPT_OPTIONS.iter().find(|(option, _)| *option == name) else {
+            continue;
+        };
+        kept.push(word.clone());
+        if *takes_value
+            && !word.contains('=')
+            && let Some(value) = rest.next()
+        {
+            kept.push(value.clone());
+        }
+    }
+    kept
+}
+
+/// The options a running Claude Code was started with that are kept when it is started again.
+pub fn launch_args(pid: u32) -> Vec<String> {
+    let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        return Vec::new();
+    };
+    let words: Vec<String> = raw
+        .split(|byte| *byte == 0)
+        .map(|word| String::from_utf8_lossy(word).into_owned())
+        .collect();
+    kept_args(&words)
+}
+
 /// Start time of a process (field 22 of `/proc/<pid>/stat`), `None` when it is gone.
 fn proc_start(pid: u32) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -353,6 +399,24 @@ pub fn model_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_safe_options_are_kept_for_a_restart() {
+        let words = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            kept_args(&words(
+                "/opt/claude-code/bin/claude --resume 1234 --model haiku --effort=low fix-the-bug"
+            )),
+            ["--model", "haiku", "--effort=low"]
+        );
+        assert_eq!(
+            kept_args(&words(
+                "node cli.js -c --dangerously-skip-permissions --name Work --add-dir /x"
+            )),
+            ["--dangerously-skip-permissions", "--name", "Work"]
+        );
+        assert!(kept_args(&words("claude --continue")).is_empty());
+    }
     use std::io::Write;
 
     fn assistant(id: &str, model: &str, effort: &str, usage: [u64; 4], sidechain: bool) -> String {

@@ -138,6 +138,15 @@ _arguments "${_arguments_options[@]}" : \
 '--help[Print help]' \
 && ret=0
 ;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'--list[Only list them]' \
+'(--list)--forget[Forget them; their conversations stay on disk]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (guide)
 _arguments "${_arguments_options[@]}" : \
 '--config=[Configuration file]:FILE:_files' \
@@ -218,6 +227,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(restore)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (guide)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -261,6 +274,7 @@ _cc-manager_commands() {
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
 'usage:Show the usage limits of the account' \
+'restore:Start the sessions again that were open when the computer went down' \
 'guide:Print how an agent runs the sessions with cc-manager; the manager session is told this' \
 'hook:Called by Claude Code in the manager session' \
 'status-line:Print the session tabs for the tmux status bar' \
@@ -301,6 +315,7 @@ _cc-manager__subcmd__help_commands() {
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
 'usage:Show the usage limits of the account' \
+'restore:Start the sessions again that were open when the computer went down' \
 'guide:Print how an agent runs the sessions with cc-manager; the manager session is told this' \
 'hook:Called by Claude Code in the manager session' \
 'status-line:Print the session tabs for the tmux status bar' \
@@ -359,6 +374,11 @@ _cc-manager__subcmd__help__subcmd__peek_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help peek commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__help__subcmd__restore_commands] )) ||
+_cc-manager__subcmd__help__subcmd__restore_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help restore commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__help__subcmd__send_commands] )) ||
 _cc-manager__subcmd__help__subcmd__send_commands() {
     local commands; commands=()
@@ -403,6 +423,11 @@ _cc-manager__subcmd__new_commands() {
 _cc-manager__subcmd__peek_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager peek commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__restore_commands] )) ||
+_cc-manager__subcmd__restore_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager restore commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__send_commands] )) ||
 _cc-manager__subcmd__send_commands() {

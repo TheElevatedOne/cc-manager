@@ -25,6 +25,8 @@ Run the other sessions with `cc-manager`, and only with it:
   cc-manager peek <session> -l 40     read the last lines of a session's screen
   cc-manager close <session>          end a session; its conversation stays on disk
   cc-manager take-over <session>      move a session from a plain terminal into CC Manager
+  cc-manager restore                  start the sessions again that were open when the computer
+                                      went down; --list only shows them
   cc-manager usage                    the 5-hour and weekly limits
 
 <project> is a directory, or the name of a project Claude Code has been used in. <session> is a name

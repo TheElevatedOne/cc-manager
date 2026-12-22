@@ -7,7 +7,7 @@ use anyhow::Result;
 use cc_manager_core::{
     config::{self, Config, State},
     ops::{self, Start, StartOptions},
-    projects, role,
+    projects, recovery, role,
     sessions::{self, Host, Session, StatsCache},
     tmux::Tmux,
     usage::{self, Usage},
@@ -126,6 +126,9 @@ fn usage_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
 enum Action {
     Close(String),
     TakeOver(String),
+    /// Start the sessions again that were open when the computer went down.
+    Restore,
+    Forget,
 }
 
 enum InputAction {
@@ -275,6 +278,8 @@ struct App {
     exe: PathBuf,
     shared: Arc<Shared>,
     sessions: Vec<Session>,
+    /// Sessions that were open when the computer went down.
+    lost: Vec<recovery::Saved>,
     loaded: bool,
     selected: usize,
     usage: Usage,
@@ -311,6 +316,7 @@ impl App {
     }
 
     fn set_sessions(&mut self, mut list: Vec<Session>) {
+        self.lost = recovery::observe(&self.cfg, &self.state, &list);
         sessions::sort(&mut list, &self.cfg, &self.state);
         let mut key = self.current().map(|s| s.key.clone());
         if let Some(wanted) = &self.pending_select
@@ -451,6 +457,23 @@ impl App {
     fn run_action(&mut self, action: Action) {
         let key = match &action {
             Action::Close(key) | Action::TakeOver(key) => key.clone(),
+            Action::Restore | Action::Forget => {
+                let result = match action {
+                    Action::Restore => recovery::restore(&self.cfg, &self.exe, self.session_size())
+                        .map(|done| (done.summary(), !done.failed.is_empty())),
+                    _ => {
+                        recovery::forget().map(|count| (format!("forgot {count} sessions"), false))
+                    }
+                };
+                match result {
+                    Ok((text, true)) => self.error(text),
+                    Ok((text, false)) => self.info(text),
+                    Err(e) => self.error(e),
+                }
+                self.lost.clear();
+                self.shared.refresh.store(true, Relaxed);
+                return;
+            }
         };
         let Some(session) = self.sessions.iter().find(|s| s.key == key).cloned() else {
             return;
@@ -465,6 +488,7 @@ impl App {
                     format!("{} now runs here as {name}", session.name)
                 })
             }
+            Action::Restore | Action::Forget => return,
         };
         match result {
             Ok(text) => self.info(text),
@@ -549,6 +573,26 @@ impl App {
             }
             KeyCode::Char('R') | KeyCode::F(5) => self.shared.refresh.store(true, Relaxed),
             KeyCode::Char('?') | KeyCode::F(1) => self.mode = Mode::Help,
+            KeyCode::Char('b' | 'B') if self.lost.is_empty() => {
+                self.info("no sessions from before a restart");
+            }
+            KeyCode::Char(key @ ('b' | 'B')) => {
+                let names: Vec<&str> = self.lost.iter().map(|s| s.name.as_str()).collect();
+                let (count, names) = (names.len(), names.join(", "));
+                self.mode = Mode::Confirm {
+                    text: if key == 'b' {
+                        format!("Bring back {count} sessions from before the restart? {names}")
+                    } else {
+                        format!("Forget {count} sessions from before the restart? {names}")
+                    },
+                    yes: key == 'b',
+                    action: if key == 'b' {
+                        Action::Restore
+                    } else {
+                        Action::Forget
+                    },
+                };
+            }
             KeyCode::Char('x') | KeyCode::Delete => {
                 let Some(s) = self.current() else { return };
                 let mut text = format!("Close {}?", s.name);
@@ -835,6 +879,7 @@ pub fn run(cfg: Config) -> Result<()> {
         exe,
         shared: shared.clone(),
         sessions: Vec::new(),
+        lost: Vec::new(),
         loaded: false,
         selected: 0,
         usage: Usage::default(),

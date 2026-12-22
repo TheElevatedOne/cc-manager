@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Added: sessions that were open when the computer went down can be brought back. The dashboard says so
+  after a restart; `b` starts them all again on the conversations they had, `B` forgets them. Also as
+  `cc-manager restore`, with `--list` and `--forget`.
+
 ## 0.1.2
 
 - Added: the manager session has rights of its own. It may run `cc-manager` without being asked, Claude Code

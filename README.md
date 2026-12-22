@@ -22,6 +22,7 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
   - [Inside a session](#inside-a-session)
   - [tmux configuration](#tmux-configuration)
   - [The manager session](#the-manager-session)
+  - [After a power cut or a restart](#after-a-power-cut-or-a-restart)
   - [Command line](#command-line)
 - **[Configuration](#configuration)**
 - **[How it works](#how-it-works)**
@@ -42,6 +43,8 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
   dashboard and in the bar above every open session.
 - **Manager session**: mark one session as the manager. It is pinned to the top, <kbd>g</kbd> opens it and
   starts it when it is not running.
+- **Recovery**: after a power cut or a restart, one key starts the sessions again that were open, each on
+  the conversation it had.
 - **Scriptable**: `cc-manager list|new|send|peek|close` do the same from a shell, so the manager session
   itself can run the others.
 - **No API**: usage comes from the OAuth token Claude Code stores, everything else from files on disk.
@@ -72,8 +75,8 @@ The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x8
 `/usr`, built on Arch Linux:
 
 ```sh
-tar xf cc-manager-0.1.2-linux-x86_64.tar.gz
-sudo cp -a cc-manager-0.1.2-linux-x86_64/bin cc-manager-0.1.2-linux-x86_64/share /usr/local/
+tar xf cc-manager-0.1.3-linux-x86_64.tar.gz
+sudo cp -a cc-manager-0.1.3-linux-x86_64/bin cc-manager-0.1.3-linux-x86_64/share /usr/local/
 ```
 
 ### Building
@@ -111,6 +114,7 @@ Press <kbd>n</kbd>, type a directory or a few letters of a project you have used
 | <kbd>m</kbd> | Make the session the manager, or stop it being one |
 | <kbd>t</kbd> | Take over a session from another terminal: it is ended there and resumed here |
 | <kbd>p</kbd> | Show or hide the preview |
+| <kbd>b</kbd> | Bring back the sessions that were open before a restart; <kbd>B</kbd> forgets them |
 | <kbd>u</kbd> | Read the usage limits now |
 | <kbd>R</kbd> | Refresh the list |
 | <kbd>?</kbd> | Help |
@@ -190,6 +194,19 @@ manager directory when the manager is chosen, and taken out again when it is cle
 A manager that is already running gets them the next time it starts. `[manager] grant = false` turns all
 of this off, `[manager] strict = false` only the refusing.
 
+### After a power cut or a restart
+
+CC Manager keeps a list of the sessions that run, in `~/.local/state/cc-manager/sessions.json`. When the
+computer went down while sessions were open, the dashboard says so on its last line the next time it is
+started. <kbd>b</kbd> starts all of them again, each in its directory and on the conversation it had, with
+the model, effort and permission mode it was started with. Sessions that already run again are left out.
+<kbd>B</kbd> forgets them; their conversations stay on disk.
+
+`cc-manager restore` does the same from the command line, and `cc-manager restore --list` only shows them.
+A session you closed yourself is not brought back, and neither is the manager, which has its own way of
+starting. The list is brought up to date whenever the dashboard is open, a session opened from it is on
+screen, or a `cc-manager` command runs.
+
 ### Command line
 
 ```text
@@ -205,6 +222,7 @@ Commands:
   peek         Print the screen of a session
   manager      Show the manager session, or make a session the manager
   usage        Show the usage limits of the account
+  restore      Start the sessions again that were open when the computer went down
   guide        Print how an agent runs the sessions with cc-manager; the manager session is told this
   completions  Print a shell completion script
   help         Print this message or the help of the given subcommand(s)
@@ -263,7 +281,8 @@ is in [data/config.example.toml](data/config.example.toml).
 | `[manager] grant` | `true` | Give the manager the right to run `cc-manager` and tell it how, in `.claude/settings.local.json` of its directory |
 | `[manager] strict` | `true` | Refuse the manager's commands that start a session in a terminal or a tmux of its own |
 
-The manager chosen with <kbd>m</kbd> is kept in `~/.local/state/cc-manager/state.json`.
+The manager chosen with <kbd>m</kbd> is kept in `~/.local/state/cc-manager/state.json`, the sessions that
+run in `sessions.json` next to it.
 
 ## How it works
 

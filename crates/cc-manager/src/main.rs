@@ -8,7 +8,7 @@ use cc_manager_core::{
     claude,
     config::{self, Config, State},
     ops::{self, Start, StartOptions},
-    projects, role,
+    projects, recovery, role,
     sessions::{self, Session, StatsCache},
     tmux::Tmux,
     usage::{self, Meter},
@@ -110,6 +110,15 @@ enum Cmd {
         #[arg(long, hide = true)]
         tmux: bool,
     },
+    /// Start the sessions again that were open when the computer went down
+    Restore {
+        /// Only list them
+        #[arg(long)]
+        list: bool,
+        /// Forget them; their conversations stay on disk
+        #[arg(long, conflicts_with = "list")]
+        forget: bool,
+    },
     /// Print how an agent runs the sessions with cc-manager; the manager session is told this
     Guide,
     /// Called by Claude Code in the manager session
@@ -130,6 +139,7 @@ enum Cmd {
 
 fn load_sessions(cfg: &Config, with_stats: bool) -> Vec<Session> {
     let mut list = sessions::discover(cfg);
+    recovery::observe(cfg, &State::load(), &list);
     if with_stats {
         StatsCache::default().fill(&mut list);
     }
@@ -290,6 +300,8 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
     let wanted = real(socket.unwrap_or(&own));
     // Every session that can be opened, in the order the next / previous keys follow.
     let mut list = sessions::discover(cfg);
+    // The bar is drawn while a session is on screen, so the list of open sessions stays current.
+    recovery::observe(cfg, &State::load(), &list);
     sessions::sort(&mut list, cfg, &State::load());
     list.retain(|s| s.tmux(cfg).is_some());
     let here = |s: &Session| match &s.host {
@@ -368,6 +380,25 @@ fn run(cli: Cli) -> Result<()> {
     };
     match command {
         Cmd::List { json } => list(&cfg, json),
+        Cmd::Restore { list, forget } => {
+            let lost = recovery::observe(&cfg, &State::load(), &sessions::discover(&cfg));
+            if lost.is_empty() {
+                println!("no sessions from before a restart");
+            } else if list {
+                for session in lost {
+                    println!("{}\t{}\t{}", session.name, session.cwd, session.session_id);
+                }
+            } else if forget {
+                println!("forgot {} sessions", recovery::forget()?);
+            } else {
+                let done = recovery::restore(&cfg, &exe, None)?;
+                println!("{}", done.summary());
+                for name in done.started {
+                    println!("{name}");
+                }
+            }
+            Ok(())
+        }
         Cmd::Guide => {
             print!("{}", role::GUIDE);
             Ok(())

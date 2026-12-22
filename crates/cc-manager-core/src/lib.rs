@@ -4,6 +4,7 @@ pub mod claude;
 pub mod config;
 pub mod ops;
 pub mod projects;
+pub mod recovery;
 pub mod relay;
 pub mod role;
 pub mod sessions;
