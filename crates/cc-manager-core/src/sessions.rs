@@ -31,7 +31,13 @@ pub struct Session {
     pub host: Host,
     pub live: Option<LiveSession>,
     pub cwd: String,
+    /// The name shown: the one given in the manager, else Claude Code's, else the
+    /// directory.
     pub name: String,
+    /// The name without the one given in the manager.
+    pub own_name: String,
+    /// When it started, Unix milliseconds.
+    pub started: u64,
     pub stats: Stats,
     /// The program has exited with an error; the pane still shows its last output.
     pub dead: bool,
@@ -212,6 +218,8 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             key,
             host,
             cwd: session.cwd.clone(),
+            own_name: name.clone(),
+            started: session.started_at,
             name,
             live: Some(session),
             stats: Stats::default(),
@@ -242,6 +250,8 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
         out.push(Session {
             key,
             name: pane.session.clone(),
+            own_name: pane.session.clone(),
+            started: pane.created.max(0) as u64 * 1000,
             shells: shells(&pane.session),
             host: Host::Managed {
                 session: pane.session,
@@ -306,21 +316,94 @@ pub fn read_screens(cfg: &Config, sessions: &mut [Session]) {
     }
 }
 
-/// Order for display: the manager first, then managed, other tmux, external; by name.
-pub fn sort(sessions: &mut [Session], cfg: &Config, state: &State) {
+/// Put the sessions in the order of the tabs and give them the names the user
+/// chose: the manager first, then the order the user made, then the rest, oldest
+/// first, so a new session appears at the end like a new tab.
+pub fn arrange(sessions: &mut [Session], cfg: &Config, state: &State) {
+    for session in sessions.iter_mut() {
+        if let Some(label) = state
+            .labels
+            .get(&session.key)
+            .filter(|l| !l.trim().is_empty())
+        {
+            session.name = label.clone();
+        }
+    }
     sessions.sort_by_cached_key(|s| {
-        let host = match s.host {
-            Host::Managed { .. } => 0,
-            Host::Tmux { .. } => 1,
-            Host::External => 2,
-        };
+        let place = state.order.iter().position(|k| *k == s.key);
         (
             !s.is_manager(cfg, state),
-            host,
-            s.name.to_lowercase(),
+            place.unwrap_or(usize::MAX),
+            s.started,
             s.key.clone(),
         )
     });
+}
+
+/// The keys that can be moved, in the order shown: every session but the manager.
+pub fn movable(sessions: &[Session], cfg: &Config, state: &State) -> Vec<String> {
+    sessions
+        .iter()
+        .filter(|s| !s.is_manager(cfg, state))
+        .map(|s| s.key.clone())
+        .collect()
+}
+
+/// Forgets what is remembered about sessions that are gone: order, name, mute.
+/// A session must be missing three looks in a row, so one failed look at tmux
+/// does not cost a name.
+#[derive(Default)]
+pub struct Pruner {
+    missing: HashMap<String, u8>,
+}
+
+impl Pruner {
+    pub fn run(&mut self, sessions: &[Session]) {
+        let known = State::load().known();
+        self.missing.retain(|key, _| known.contains(key));
+        let mut gone = Vec::new();
+        for key in known {
+            if sessions.iter().any(|s| s.key == key) {
+                self.missing.remove(&key);
+                continue;
+            }
+            let count = self.missing.entry(key.clone()).or_insert(0);
+            *count += 1;
+            if *count >= 3 {
+                gone.push(key);
+            }
+        }
+        if !gone.is_empty() {
+            let _ = State::update(|state| gone.iter().for_each(|key| state.forget(key)));
+            for key in gone {
+                self.missing.remove(&key);
+            }
+        }
+    }
+}
+
+/// The session a tmux server calls `name`: how the keys of the bar say which
+/// session they were pressed in.
+pub fn find_in_tmux<'a>(
+    sessions: &'a [Session],
+    cfg: &Config,
+    socket: &std::path::Path,
+    name: &str,
+) -> Result<&'a Session> {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or(p.to_path_buf());
+    let wanted = real(socket);
+    sessions
+        .iter()
+        .find(|s| match &s.host {
+            Host::Managed { session, .. } => {
+                real(&Tmux::managed(cfg).socket_path()) == wanted && session == name
+            }
+            Host::Tmux {
+                socket, session, ..
+            } => real(socket) == wanted && session == name,
+            Host::External => false,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no session runs in tmux session '{name}'"))
 }
 
 /// Keeps transcript readers between refreshes, so each refresh reads only what is new.
@@ -359,6 +442,7 @@ pub fn find<'a>(sessions: &'a [Session], query: &str) -> Result<&'a Session> {
         .filter(|s| {
             s.tmux_session().is_some_and(|t| t.to_lowercase() == q)
                 || s.name.to_lowercase() == q
+                || s.own_name.to_lowercase() == q
                 || basename(&s.cwd).to_lowercase() == q
                 || s.live.as_ref().is_some_and(|l| {
                     l.pid.to_string() == q || (q.len() >= 6 && l.session_id.starts_with(&q))

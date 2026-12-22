@@ -75,6 +75,11 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
     tmux.write_conf(cfg, exe)?;
     let name = tmux.new_session(&label, &opts.cwd, &argv, &[], opts.size)?;
     tmux.configure(cfg, exe)?;
+    // Nothing of an earlier session that had this name applies to the new one.
+    let key = format!("managed:{name}");
+    if State::load().known().contains(&key) {
+        State::update(|state| state.forget(&key))?;
+    }
     Ok(name)
 }
 
@@ -205,7 +210,7 @@ fn restyle(cfg: &Config, exe: &Path, tmux: &Tmux) -> Result<()> {
 }
 
 /// How the user came back from an opened session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Left {
     /// With the detach key.
     Detached,
@@ -213,17 +218,24 @@ pub enum Left {
     Ended,
     /// Asked to quit the manager.
     Quit,
+    /// Asked for a new name for the tab of the session with this key; the manager
+    /// asks for it and opens the session they were in again.
+    Rename(String),
 }
 
 /// Open the session with the given key in this terminal and stay with tmux until the
 /// user returns, following the next / previous keys from session to session.
 /// Returns how they left and the key of the session they were in last.
-pub fn open(cfg: &Config, state: &State, exe: &Path, key: &str) -> Result<(Left, String)> {
+pub fn open(cfg: &Config, exe: &Path, key: &str) -> Result<(Left, String)> {
     use crate::tmux::Request;
     let mut key = key.to_string();
+    // Said once in the session that is opened next.
+    let mut note: Option<String> = None;
     loop {
         let mut all = crate::sessions::discover(cfg);
-        crate::sessions::sort(&mut all, cfg, state);
+        crate::sessions::read_screens(cfg, &mut all);
+        // The order and the names can change while a session is on screen.
+        crate::sessions::arrange(&mut all, cfg, &State::load());
         let Some(session) = all.iter().find(|s| s.key == key) else {
             return Ok((Left::Ended, key));
         };
@@ -231,6 +243,7 @@ pub fn open(cfg: &Config, state: &State, exe: &Path, key: &str) -> Result<(Left,
             bail!("{} runs in another terminal, not in tmux", session.name)
         };
         let hint = prepare_open(cfg, exe, session, &all);
+        let hint = note.take().or(hint);
         tmux.take_request();
         let mut attach = tmux.attach_command(name, hint.as_deref());
         let status = if crate::relay::wanted(cfg.kitty_keys) {
@@ -239,19 +252,86 @@ pub fn open(cfg: &Config, state: &State, exe: &Path, key: &str) -> Result<(Left,
             attach.status()?
         };
         let request = tmux.take_request();
-        // The sessions that can be opened, in the order of the dashboard and the bar.
+        // The sessions that can be opened, in the order of the dashboard and the bar
+        // as they are now: tabs may have moved and sessions come and gone meanwhile.
+        let mut all = crate::sessions::discover(cfg);
+        crate::sessions::read_screens(cfg, &mut all);
+        crate::sessions::arrange(&mut all, cfg, &State::load());
         let ring: Vec<&Session> = all.iter().filter(|s| s.tmux(cfg).is_some()).collect();
+        if ring.is_empty() {
+            return Ok((Left::Ended, key));
+        }
         let here = ring.iter().position(|s| s.key == key).unwrap_or(0);
-        let next = match request {
+        let at = |index: usize| ring.get(index).copied();
+        let next: Option<&Session> = match request {
             Request::Quit => return Ok((Left::Quit, key)),
             Request::None if status.success() => return Ok((Left::Detached, key)),
             Request::None => return Ok((Left::Ended, key)),
-            Request::Next => ring.get((here + 1) % ring.len()),
-            Request::Previous => ring.get((here + ring.len() - 1) % ring.len()),
-            Request::Open(n) => ring.get(n.wrapping_sub(1)),
+            Request::Next => at((here + 1) % ring.len()),
+            Request::Previous => at((here + ring.len() - 1) % ring.len()),
+            Request::Open(n) => at(n.wrapping_sub(1)),
+            Request::Attention => {
+                let waiting = (1..=ring.len())
+                    .filter_map(|step| at((here + step) % ring.len()))
+                    .find(|s| s.key != key && s.phase().needs_you());
+                if waiting.is_none() {
+                    note = Some("no other session needs you".into());
+                }
+                waiting.or(at(here))
+            }
+            Request::Rename(None) => return Ok((Left::Rename(key.clone()), key)),
+            Request::Rename(Some(n)) => match at(n.wrapping_sub(1)) {
+                Some(session) => return Ok((Left::Rename(session.key.clone()), key)),
+                None => at(here),
+            },
         };
         if let Some(session) = next {
             key = session.key.clone();
+        }
+    }
+}
+
+/// Bring a shell of the session to the front, opening one when it has none, so
+/// that opening the session shows the shell.
+pub fn show_shell(cfg: &Config, session: &Session) -> Result<()> {
+    let Some((tmux, name, _)) = session.tmux(cfg) else {
+        bail!("{} runs in another terminal, not in tmux", session.name)
+    };
+    let target = format!("={name}:");
+    let format = "#{window_id}\t#{@cc-shell}\t#{window_active}\t#{window_last_flag}";
+    let windows = tmux.run(["list-windows", "-t", &target, "-F", format])?;
+    // The shell on screen, else the one used last, else any.
+    let mut shells: Vec<(u8, &str)> = windows
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split('\t');
+            let (id, shell, active, last) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            let rank = match (active, last) {
+                ("1", _) => 0,
+                (_, "1") => 1,
+                _ => 2,
+            };
+            (!matches!(shell, "" | "0")).then_some((rank, id))
+        })
+        .collect();
+    shells.sort();
+    match shells.first() {
+        Some((_, id)) => tmux.run(["select-window", "-t", id]).map(|_| ()),
+        None => {
+            let id = tmux.run([
+                "new-window",
+                "-t",
+                &target,
+                "-c",
+                &session.cwd,
+                "-P",
+                "-F",
+                "#{window_id}",
+            ])?;
+            let id = id.trim();
+            tmux.run(["set", "-w", "-t", id, "@cc-shell", "1"])?;
+            tmux.run(["set", "-w", "-t", id, "remain-on-exit", "off"])?;
+            Ok(())
         }
     }
 }
@@ -262,7 +342,9 @@ pub fn close(cfg: &Config, session: &Session) -> Result<()> {
         (Host::Managed { session: name, .. }, _) => Tmux::managed(cfg).kill_session(name),
         (_, Some(live)) => terminate(live.pid),
         _ => bail!("nothing to close"),
-    }
+    }?;
+    // Its place among the tabs and its name go with it.
+    State::update(|state| state.forget(&session.key))
 }
 
 /// Move a session that runs elsewhere into the manager: end it there, resume it here.

@@ -5,7 +5,7 @@ mod ui;
 
 use anyhow::Result;
 use cc_manager_core::{
-    config::{self, Config, State},
+    config::{self, Config, Place, State},
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Host, Session, StatsCache},
@@ -298,6 +298,10 @@ struct App {
     attention: HashSet<String>,
     /// Session to move the selection to once it shows up in the list.
     pending_select: Option<String>,
+    pruner: sessions::Pruner,
+    /// Session to open again once the dialog on screen is done: the dialog was
+    /// asked for from inside it.
+    reopen: Option<String>,
     /// Start of the dashboard, the clock of the working animation.
     started: Instant,
     /// Screen row of the first session and how many are drawn, for the mouse.
@@ -323,7 +327,10 @@ impl App {
 
     fn set_sessions(&mut self, mut list: Vec<Session>) {
         self.lost = recovery::observe(&self.cfg, &self.state, &list);
-        sessions::sort(&mut list, &self.cfg, &self.state);
+        // The commands and the keys of the bar change the saved state too.
+        self.state = State::load();
+        self.pruner.run(&list);
+        sessions::arrange(&mut list, &self.cfg, &self.state);
         let mut key = self.current().map(|s| s.key.clone());
         if let Some(wanted) = &self.pending_select
             && list.iter().any(|s| s.key == *wanted)
@@ -378,7 +385,7 @@ impl App {
         self.attention.remove(key);
         self.shared.paused.store(true, Relaxed);
         leave_screen();
-        let result = ops::open(&self.cfg, &self.state, &self.exe, key);
+        let result = ops::open(&self.cfg, &self.exe, key);
         if matches!(result, Ok((ops::Left::Quit, _))) {
             // Asked from inside a session: leave the manager, keep the sessions.
             self.quit = true;
@@ -394,6 +401,11 @@ impl App {
                 if left == ops::Left::Ended {
                     self.info("the session has ended");
                 }
+                if let ops::Left::Rename(tab) = &left {
+                    self.set_sessions(sessions::discover(&self.cfg));
+                    self.ask_name(tab);
+                    self.reopen = self.current_tmux_key(&last);
+                }
                 self.attention.remove(&last);
                 if let Some(i) = self.sessions.iter().position(|s| s.key == last) {
                     self.select(i as isize);
@@ -402,6 +414,60 @@ impl App {
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// The key again when that session can be opened.
+    fn current_tmux_key(&self, key: &str) -> Option<String> {
+        let session = self.sessions.iter().find(|s| s.key == key)?;
+        session.tmux(&self.cfg).map(|_| key.to_string())
+    }
+
+    /// Ask for the name of a tab. It is kept by the manager; Claude Code's own name
+    /// for the session stays as it is.
+    fn ask_name(&mut self, key: &str) {
+        let Some(session) = self.sessions.iter().find(|s| s.key == key) else {
+            return;
+        };
+        self.mode = Mode::Input {
+            title: format!(
+                "Name of the tab ({}) · empty for Claude's name",
+                session.own_name
+            ),
+            buf: self.state.labels.get(key).cloned().unwrap_or_default(),
+            action: InputAction::Rename(key.to_string()),
+        };
+    }
+
+    fn rename(&mut self, key: &str, name: &str) {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let done = State::update(|state| match name.is_empty() {
+            true => state.labels.remove(key).is_some(),
+            false => state.labels.insert(key.to_string(), name.clone()) != Some(name.clone()),
+        });
+        match done {
+            Ok(true) if name.is_empty() => self.info("the tab has Claude's name again"),
+            Ok(true) => self.info(format!("tab named {name}")),
+            Ok(false) => {}
+            Err(e) => self.error(e),
+        }
+        self.set_sessions(sessions::discover(&self.cfg));
+    }
+
+    /// Move the selected session among the tabs.
+    fn move_current(&mut self, to: Place) {
+        let Some(session) = self.current() else {
+            return;
+        };
+        if session.is_manager(&self.cfg, &self.state) {
+            return self.info("the manager stays first");
+        }
+        let key = session.key.clone();
+        let shown = sessions::movable(&self.sessions, &self.cfg, &self.state);
+        if let Err(e) = State::update(|state| state.place(&shown, &key, &to)) {
+            return self.error(e);
+        }
+        let list = std::mem::take(&mut self.sessions);
+        self.set_sessions(list);
     }
 
     fn enter_index(&mut self, term: &mut DefaultTerminal, index: usize) {
@@ -438,22 +504,26 @@ impl App {
         let (name, cwd) = (session.name.clone(), session.cwd.clone());
         let id = session.live.as_ref().map(|l| l.session_id.clone());
         let before = self.state.manager_dir(&self.cfg);
-        if session.is_manager(&self.cfg, &self.state) {
-            self.state.manager_session_id = None;
-            self.state.manager_cwd = None;
-            if self.cfg.manager.cwd.is_some() {
-                self.info("manager reset to the one in the configuration file");
-            } else {
-                self.info(format!("{name} is no longer the manager"));
-            }
-        } else {
-            self.state.manager_session_id = id;
-            self.state.manager_cwd = Some(cwd);
-            self.info(format!("{name} is now the manager"));
+        let was = session.is_manager(&self.cfg, &self.state);
+        let saved = State::update(|state| {
+            (state.manager_session_id, state.manager_cwd) = match was {
+                true => (None, None),
+                false => (id, Some(cwd)),
+            };
+            state.clone()
+        });
+        match saved {
+            Ok(state) => self.state = state,
+            Err(e) => return self.error(e),
         }
-        if let Err(e) = self.state.save() {
-            self.error(e);
-        } else if let Err(e) = role::sync(&self.cfg, &self.exe, &self.state, before.as_deref()) {
+        if !was {
+            self.info(format!("{name} is now the manager"));
+        } else if self.cfg.manager.cwd.is_some() {
+            self.info("manager reset to the one in the configuration file");
+        } else {
+            self.info(format!("{name} is no longer the manager"));
+        }
+        if let Err(e) = role::sync(&self.cfg, &self.exe, &self.state, before.as_deref()) {
             self.error(e);
         }
         let list = std::mem::take(&mut self.sessions);
@@ -506,7 +576,7 @@ impl App {
     fn run_input(&mut self, action: InputAction, text: String) {
         let (key, line) = match action {
             InputAction::Send(key) => (key, text),
-            InputAction::Rename(key) => (key, format!("/rename {}", text.trim())),
+            InputAction::Rename(key) => return self.rename(&key, &text),
         };
         if line.trim().is_empty() {
             return;
@@ -558,11 +628,30 @@ impl App {
 
     fn key_normal(&mut self, term: &mut DefaultTerminal, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit = true,
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('J') => self.move_current(Place::Right),
+            KeyCode::Char('K') => self.move_current(Place::Left),
+            KeyCode::Down if shift => self.move_current(Place::Right),
+            KeyCode::Up if shift => self.move_current(Place::Left),
             KeyCode::Char('j') | KeyCode::Down => self.select(self.selected as isize + 1),
             KeyCode::Char('k') | KeyCode::Up => self.select(self.selected as isize - 1),
+            KeyCode::Char('r') => {
+                if let Some(key) = self.current().map(|s| s.key.clone()) {
+                    self.ask_name(&key);
+                }
+            }
+            KeyCode::Char('s') => {
+                let Some(session) = self.current().cloned() else {
+                    return;
+                };
+                match ops::show_shell(&self.cfg, &session) {
+                    Ok(()) => self.enter(term, &session.key),
+                    Err(e) => self.error(e),
+                }
+            }
             KeyCode::Home => self.select(0),
             KeyCode::End => self.select(isize::MAX),
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
@@ -618,6 +707,11 @@ impl App {
                 if matches!(s.host, Host::Tmux { .. }) {
                     text.push_str(" It was not started here.");
                 }
+                match s.shells {
+                    0 => {}
+                    1 => text.push_str(" Its shell is closed with it."),
+                    n => text.push_str(&format!(" Its {n} shells are closed with it.")),
+                }
                 self.mode = Mode::Confirm {
                     text,
                     yes: true,
@@ -642,26 +736,15 @@ impl App {
                     action: Action::TakeOver(s.key.clone()),
                 };
             }
-            KeyCode::Char(c @ ('i' | 'r')) => {
+            KeyCode::Char('i') => {
                 let Some(s) = self.current() else { return };
                 if s.tmux(&self.cfg).is_none() {
                     return self.error("this session runs in another terminal");
                 }
-                let (title, action) = if c == 'i' {
-                    (
-                        format!("Send to {}", s.name),
-                        InputAction::Send(s.key.clone()),
-                    )
-                } else {
-                    (
-                        format!("Rename {}", s.name),
-                        InputAction::Rename(s.key.clone()),
-                    )
-                };
                 self.mode = Mode::Input {
-                    title,
+                    title: format!("Send to {}", s.name),
                     buf: String::new(),
-                    action,
+                    action: InputAction::Send(s.key.clone()),
                 };
             }
             _ => {}
@@ -757,9 +840,16 @@ impl App {
                 mut buf,
                 action,
             } => match key.code {
-                KeyCode::Esc => {}
-                KeyCode::Char('c') if ctrl => {}
-                KeyCode::Enter => self.run_input(action, buf),
+                KeyCode::Esc | KeyCode::Enter => {
+                    if key.code == KeyCode::Enter {
+                        self.run_input(action, buf);
+                    }
+                    // Asked for from inside a session: back into it.
+                    if let Some(key) = self.reopen.take() {
+                        self.enter(term, &key);
+                    }
+                }
+                KeyCode::Char('c') if ctrl => self.reopen = None,
                 code => {
                     match code {
                         KeyCode::Char('u') if ctrl => buf.clear(),
@@ -903,6 +993,8 @@ pub fn run(cfg: Config) -> Result<()> {
         last_status: HashMap::new(),
         attention: HashSet::new(),
         pending_select: None,
+        pruner: sessions::Pruner::default(),
+        reopen: None,
         started: Instant::now(),
         list_top: std::cell::Cell::new(0),
         list_rows: std::cell::Cell::new(0),

@@ -30,6 +30,10 @@ pub enum Request {
     Previous,
     /// Open the n-th session of the bar (clicked with the mouse).
     Open(usize),
+    /// Open the next session that waits for the user.
+    Attention,
+    /// Give the session a name: the one on screen, or the n-th of the bar.
+    Rename(Option<usize>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,17 +252,111 @@ impl Tmux {
         );
         let right = format!("#({exe} usage --tmux) ");
         let accent = cfg.tmux_accent();
-        // The line under the bar: a rule that carries the keys.
+        // The line under the bar: the windows of the session (Claude Code and its
+        // shells) when there are shells, then the keys, on a rule.
         let line = "─".repeat(600);
-        let shell_key = cfg.shell_key.as_str();
-        let shell_label = key_label(shell_key).to_lowercase();
-        // No commas in these texts: they sit inside a tmux conditional.
-        let rule = format!(
-            "#{{?#{{@cc-shell}},── shell in #{{session_path}} · {shell_label} or exit to close it and return to the session {line},── {back} dashboard · {shell_label} shell · {prev} previous session · {next} next session · shift+pgup scroll {line}}}",
-            back = key_label(key).to_lowercase(),
-            prev = key_label(&cfg.prev_key).to_lowercase(),
-            next = key_label(&cfg.next_key).to_lowercase(),
+        let label = |keys: &str| key_label(first_key(keys)).to_lowercase();
+        // No commas in these texts: they sit inside tmux conditionals.
+        let name = "#{?#{@cc-shell},#{window_name},claude}";
+        let windows = format!(
+            "#{{W:#[range=window|#{{window_index}}] {name} #[norange]·,#[range=window|#{{window_index}}]#[nodim bold] {name} #[default dim]#[norange]·}}"
         );
+        let in_claude = format!(
+            "{back} dashboard · {shell} shell · {prev}/{next} sessions · {left}/{right_short} move tab · {rename} rename · {attention} needs you · shift+pgup scroll",
+            back = label(key),
+            shell = label(&cfg.shell_key),
+            prev = label(&cfg.prev_key),
+            next = label(&cfg.next_key),
+            left = label(&cfg.move_left_key),
+            // `shift+f3/f4` reads better than the modifier twice.
+            right_short = {
+                let (left, right) = (label(&cfg.move_left_key), label(&cfg.move_right_key));
+                match (left.rsplit_once('+'), right.rsplit_once('+')) {
+                    (Some((a, _)), Some((b, key))) if a == b => key.to_string(),
+                    _ => right,
+                }
+            },
+            rename = label(&cfg.rename_key),
+            attention = label(&cfg.attention_key),
+        );
+        let in_shell = format!(
+            "{shell} back to claude · {new} new shell · {next} next shell · exit closes this one",
+            shell = label(&cfg.shell_key),
+            new = label(&cfg.shell_new_key),
+            next = label(&cfg.shell_next_key),
+        );
+        let rule = format!(
+            "──#{{?#{{>:#{{session_windows}},1}},{windows},}} #{{?#{{@cc-shell}},{in_shell},{in_claude}}} {line}"
+        );
+        // One `bind -n` line for each key of a setting.
+        let bind = |keys: &str, command: &str| -> String {
+            keys.split_whitespace()
+                .map(|key| format!("bind -n {key} {command}\n"))
+                .collect()
+        };
+        let new_shell =
+            "new-window -c \"#{session_path}\" ; set -w @cc-shell 1 ; set -w remain-on-exit off";
+        let mut keys = String::new();
+        keys.push_str("# Back to the dashboard.\n");
+        keys.push_str(&bind(key, "detach-client"));
+        keys.push_str(
+            "# Next and previous session. The manager does the switch, so it also works\n# between sessions of different tmux servers.\n",
+        );
+        keys.push_str(&bind(
+            &cfg.next_key,
+            "set -s @cc-manager-request next \\; detach-client",
+        ));
+        keys.push_str(&bind(
+            &cfg.prev_key,
+            "set -s @cc-manager-request prev \\; detach-client",
+        ));
+        keys.push_str("# The next session that waits for an answer.\n");
+        keys.push_str(&bind(
+            &cfg.attention_key,
+            "set -s @cc-manager-request attention \\; detach-client",
+        ));
+        keys.push_str("# A name for the tab: the manager asks for it and comes back.\n");
+        keys.push_str(&bind(
+            &cfg.rename_key,
+            "set -s @cc-manager-request rename \\; detach-client",
+        ));
+        keys.push_str("# Move the tab of this session.\n");
+        for (setting, to) in [(&cfg.move_left_key, "left"), (&cfg.move_right_key, "right")] {
+            keys.push_str(&bind(
+                setting,
+                &format!(
+                    "run-shell {} \\; refresh-client -S",
+                    quote(&format!(
+                        "{exe} move --socket '#{{socket_path}}' '#{{session_name}}' {to}"
+                    ))
+                ),
+            ));
+        }
+        keys.push_str(
+            "# Shells beside the session, in its directory. They stay until `exit`.\n# From the session to the shell used last and back:\n",
+        );
+        keys.push_str(&bind(
+            &cfg.shell_key,
+            &format!(
+                "if -F \"#{{@cc-shell}}\" {{ select-window -t \"{{start}}\" }} {{ if -F \"#{{==:#{{session_windows}},1}}\" {{ {new_shell} }} {{ if -F \"#{{W:#{{?window_last_flag,1,}}}}\" {{ last-window }} {{ next-window }} }} }}"
+            ),
+        ));
+        keys.push_str("# One more shell:\n");
+        // At the top level of the file a bare `;` would end the binding.
+        keys.push_str(&bind(
+            &cfg.shell_new_key,
+            &new_shell.replace(" ; ", " \\; "),
+        ));
+        keys.push_str("# The next shell, past the session itself:\n");
+        keys.push_str(&bind(
+            &cfg.shell_next_key,
+            &format!(
+                "if -F \"#{{==:#{{session_windows}},1}}\" {{ {new_shell} }} {{ next-window ; if -F \"#{{@cc-shell}}\" {{ }} {{ next-window }} }}"
+            ),
+        ));
+        let drag = quote(&format!(
+            "{exe} move --bar '#{{@cc-drag}}' '#{{mouse_status_range}}'"
+        ));
         let user = crate::config::expand(&cfg.tmux_conf);
         let text = format!(
             "# Written by cc-manager every time it starts; changes here are lost.
@@ -284,19 +382,18 @@ set -g status-left-length 300
 set -g status-right-length 100
 # The bar. Its parts are mouse ranges: dashboard, and the number of each session.
 set -g status-format[0] {bar}
-# A click on the name returns to the dashboard, a click on a session opens it.
-bind -n MouseDown1Status if -F \"#{{==:#{{mouse_status_range}},dashboard}}\" {{ detach-client }} {{ if -F \"#{{mouse_status_range}}\" {{ set -sF @cc-manager-request \"open:#{{mouse_status_range}}\" ; detach-client }} }}
+# A click on the name returns to the dashboard, a click on a session opens it, a
+# click on a window of the line below goes to it. A tab dropped on another tab
+# takes its place. A right click asks for the name of a tab.
+bind -n MouseDown1Status set -sF @cc-drag \"#{{mouse_status_range}}\"
+bind -n MouseUp1Status if -F \"#{{==:#{{mouse_status_range}},window}}\" {{ select-window -t = }} {{ if -F \"#{{==:#{{mouse_status_range}},dashboard}}\" {{ detach-client }} {{ if -F \"#{{mouse_status_range}}\" {{ set -sF @cc-manager-request \"open:#{{mouse_status_range}}\" ; detach-client }} }} }}
+bind -n MouseDragEnd1Status if -F \"#{{&&:#{{m/r:^[0-9]+$,#{{mouse_status_range}}}},#{{m/r:^[0-9]+$,#{{@cc-drag}}}}}}\" {{ run-shell {drag} ; refresh-client -S }}
+bind -n MouseDown3Status if -F \"#{{m/r:^[0-9]+$,#{{mouse_status_range}}}}\" {{ set -sF @cc-manager-request \"rename:#{{mouse_status_range}}\" ; detach-client }}
 unbind -n WheelUpStatus
 unbind -n WheelDownStatus
 {ctrl_enter}set -g message-style \"fg={accent},bg=default\"
 set -g mode-style reverse
-# Back to the dashboard.
-bind -n {key} detach-client
-# Next and previous session. The manager does the switch, so it also works
-# between sessions of different tmux servers.
-bind -n {next_key} set -s @cc-manager-request next \\; detach-client
-bind -n {prev_key} set -s @cc-manager-request prev \\; detach-client
-# The same after the prefix (Ctrl+B, release, then the key), with or without Ctrl held.
+{keys}# The same after the prefix (Ctrl+B, release, then the key), with or without Ctrl held.
 bind n set -s @cc-manager-request next \\; detach-client
 bind C-n set -s @cc-manager-request next \\; detach-client
 bind p set -s @cc-manager-request prev \\; detach-client
@@ -307,13 +404,9 @@ bind Q set -s @cc-manager-request quit \\; detach-client
 bind -n S-PPage copy-mode -eu
 bind -T copy-mode S-PPage send-keys -X page-up
 bind -T copy-mode S-NPage send-keys -X page-down
-# A shell in the directory of the session; the same key closes it again.
-bind -n {shell_key} if -F \"#{{@cc-shell}}\" {{ kill-window }} {{ new-window -c \"#{{session_path}}\" ; set -w @cc-shell 1 }}
 source-file -q {user_quoted}
 ",
             user = user.display(),
-            next_key = cfg.next_key,
-            prev_key = cfg.prev_key,
             mouse = on_off(cfg.mouse),
             status = if cfg.status_bar { "2" } else { "off" },
             bar = quote(&format!("#[align=left]{left}#[align=right]{right}")),
@@ -430,9 +523,15 @@ source-file -q {user_quoted}
             "quit" => Request::Quit,
             "next" => Request::Next,
             "prev" => Request::Previous,
-            other => match other.strip_prefix("open:").and_then(|n| n.parse().ok()) {
-                Some(n) => Request::Open(n),
-                None => return Request::None,
+            "attention" => Request::Attention,
+            "rename" => Request::Rename(None),
+            other => match other
+                .split_once(':')
+                .map(|(what, n)| (what, n.parse().ok()))
+            {
+                Some(("open", Some(n))) => Request::Open(n),
+                Some(("rename", Some(n))) => Request::Rename(Some(n)),
+                _ => return Request::None,
             },
         };
         let _ = self.run(["set", "-su", "@cc-manager-request"]);
@@ -522,6 +621,11 @@ source-file -q {user_quoted}
     }
 }
 
+/// The first of the keys a setting holds.
+pub fn first_key(keys: &str) -> &str {
+    keys.split_whitespace().next().unwrap_or("")
+}
+
 /// `C-q` → `Ctrl+Q`, `M-x` → `Alt+X`.
 pub fn key_label(key: &str) -> String {
     let (prefix, rest) = match key.split_once('-') {
@@ -604,6 +708,17 @@ mod tests {
             "S-PPage",
             "C-Enter",
             "MouseDown1Status",
+            "MouseUp1Status",
+            "MouseDragEnd1Status",
+            "MouseDown3Status",
+            "S-F2",
+            "C-F2",
+            "S-F3",
+            "S-F4",
+            "C-PPage",
+            "C-NPage",
+            "F6",
+            "F7",
         ] {
             assert!(
                 keys.lines()
@@ -612,6 +727,8 @@ mod tests {
             );
         }
         assert_eq!(tmux.panes().len(), 2);
+        // Loading the configuration marks no window as a shell.
+        assert!(tmux.panes().iter().all(|p| !p.shell));
         assert_eq!(tmux.take_request(), Request::None);
         tmux.run(["set", "-s", "@cc-manager-request", "next"])
             .unwrap();
@@ -620,6 +737,15 @@ mod tests {
         tmux.run(["set", "-s", "@cc-manager-request", "open:3"])
             .unwrap();
         assert_eq!(tmux.take_request(), Request::Open(3));
+        for (text, request) in [
+            ("attention", Request::Attention),
+            ("rename", Request::Rename(None)),
+            ("rename:2", Request::Rename(Some(2))),
+        ] {
+            tmux.run(["set", "-s", "@cc-manager-request", text])
+                .unwrap();
+            assert_eq!(tmux.take_request(), request);
+        }
         assert!(show(&["show", "-gv", "status-format[0]"]).contains("status-line"));
 
         tmux.reset_to_defaults().unwrap();
@@ -631,6 +757,52 @@ mod tests {
 
         tmux.kill_session(&name).unwrap();
         assert_eq!(tmux.session_names(), ["a-b-c-2"]);
+
+        // The shell key opens a shell beside the session and comes back from it;
+        // the shell stays open.
+        let windows = || {
+            show(&[
+                "list-windows",
+                "-t",
+                "=a-b-c-2:",
+                "-F",
+                "#{window_active}#{@cc-shell}",
+            ])
+        };
+        let press = |key: &str| {
+            let command = keys
+                .lines()
+                .filter_map(|l| l.split_once("-T root"))
+                .filter_map(|(_, rest)| rest.trim_start().split_once(char::is_whitespace))
+                .find(|(bound, _)| *bound == key)
+                .map(|(_, command)| command.trim())
+                .unwrap_or_else(|| panic!("{key} is not bound"));
+            // The command of the binding, run in the session as the key would. In
+            // a command given as one text the separator is a bare `;`.
+            let command = command.replace("\\;", ";");
+            tmux.run(["if", "-t", "=a-b-c-2:", "-F", "1", &command])
+                .unwrap();
+        };
+        press("F2");
+        assert_eq!(windows(), "0\n11");
+        press("F2");
+        assert_eq!(windows(), "1\n01");
+        press("F2");
+        assert_eq!(windows(), "0\n11");
+        press("S-F2");
+        assert_eq!(windows(), "0\n01\n11");
+        press("C-F2");
+        assert_eq!(windows(), "0\n11\n01");
+        let panes = tmux.panes();
+        assert_eq!(panes.len(), 3);
+        assert_eq!(
+            panes
+                .iter()
+                .filter(|p| p.shell && p.session == "a-b-c-2")
+                .count(),
+            2
+        );
+        assert_eq!(tmux.capture_many(&["%1", "%2"]).len(), 2);
         tmux.run(["kill-server"]).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }

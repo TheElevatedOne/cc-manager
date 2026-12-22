@@ -2,7 +2,11 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -19,11 +23,23 @@ pub struct Config {
     pub socket_name: String,
     /// Key (tmux notation) that returns from a session to the dashboard.
     pub detach_key: String,
-    /// Key that opens a shell in the directory of the session, and closes it again.
+    /// Key that goes from the session to its shell and back. The first press opens
+    /// a shell in the directory of the session; it stays open until `exit`.
     pub shell_key: String,
+    /// Key that opens one more shell, and key that goes to the next shell.
+    pub shell_new_key: String,
+    pub shell_next_key: String,
     /// Keys that open the previous and the next session from inside a session.
+    /// Every key setting can hold several keys, separated by spaces.
     pub prev_key: String,
     pub next_key: String,
+    /// Keys that move the tab of the session to the left and to the right.
+    pub move_left_key: String,
+    pub move_right_key: String,
+    /// Key that asks for a new name of the tab.
+    pub rename_key: String,
+    /// Key that opens the next session that waits for the user.
+    pub attention_key: String,
     /// Ctrl+Enter inside a session starts a new line instead of sending the prompt.
     pub ctrl_enter_newline: bool,
     /// In kitty, read its keyboard protocol, so that Shift+Enter and Ctrl+Enter are not a plain Enter.
@@ -95,8 +111,14 @@ impl Default for Config {
             socket_name: "cc-manager".into(),
             detach_key: "C-q".into(),
             shell_key: "F2".into(),
-            prev_key: "F3".into(),
-            next_key: "F4".into(),
+            shell_new_key: "S-F2".into(),
+            shell_next_key: "C-F2".into(),
+            prev_key: "F3 C-PPage".into(),
+            next_key: "F4 C-NPage".into(),
+            move_left_key: "S-F3".into(),
+            move_right_key: "S-F4".into(),
+            rename_key: "F6".into(),
+            attention_key: "F7".into(),
             ctrl_enter_newline: true,
             kitty_keys: true,
             bind_foreign_detach: true,
@@ -192,6 +214,30 @@ pub fn cache_dir() -> PathBuf {
 pub struct State {
     pub manager_session_id: Option<String>,
     pub manager_cwd: Option<String>,
+    /// The keys of the sessions in the order the user gave them. Sessions that are
+    /// not in it follow, oldest first.
+    #[serde(default)]
+    pub order: Vec<String>,
+    /// Names the user gave in the manager, by session key. They win over the name
+    /// Claude Code has for the session.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    /// Sessions that send no notifications.
+    #[serde(default)]
+    pub muted: BTreeSet<String>,
+}
+
+/// Where a session is moved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Left,
+    Right,
+    First,
+    Last,
+    /// The n-th place, counted from 1.
+    At(usize),
+    /// The place of another session, as when a tab is dropped on a tab.
+    Onto(String),
 }
 
 impl State {
@@ -202,11 +248,83 @@ impl State {
             .unwrap_or_default()
     }
 
+    /// Write the file in one step, so a reader never sees half of it.
     pub fn save(&self) -> Result<()> {
         let dir = state_dir();
         fs::create_dir_all(&dir)?;
-        fs::write(dir.join("state.json"), serde_json::to_string_pretty(self)?)?;
+        let tmp = dir.join(format!("state.json.{}", std::process::id()));
+        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        fs::rename(tmp, dir.join("state.json"))?;
         Ok(())
+    }
+
+    /// Change the saved state. The dashboard, the commands and the keys of the bar
+    /// all write it, so each change is read, made and written under a lock.
+    pub fn update<T>(change: impl FnOnce(&mut State) -> T) -> Result<T> {
+        use std::os::fd::AsRawFd;
+        let dir = state_dir();
+        fs::create_dir_all(&dir)?;
+        let lock = fs::File::create(dir.join("state.lock"))?;
+        // SAFETY: flock on a descriptor this function owns; it is released when the
+        // file is closed at the end of the function.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let mut state = State::load();
+        let out = change(&mut state);
+        state.save()?;
+        Ok(out)
+    }
+
+    /// Drop everything remembered about a session that is gone.
+    pub fn forget(&mut self, key: &str) {
+        self.order.retain(|k| k != key);
+        self.labels.remove(key);
+        self.muted.remove(key);
+    }
+
+    /// Every session key something is remembered about.
+    pub fn known(&self) -> BTreeSet<String> {
+        let mut keys: BTreeSet<String> = self.order.iter().cloned().collect();
+        keys.extend(self.labels.keys().cloned());
+        keys.extend(self.muted.iter().cloned());
+        keys
+    }
+
+    /// Move a session among the ones shown (`shown` in their order on screen,
+    /// without the manager, which stays first). False when nothing moved.
+    pub fn place(&mut self, shown: &[String], key: &str, to: &Place) -> bool {
+        let mut keys = shown.to_vec();
+        let Some(from) = keys.iter().position(|k| k == key) else {
+            return false;
+        };
+        let last = keys.len() - 1;
+        let target = match to {
+            Place::Left => from.saturating_sub(1),
+            Place::Right => (from + 1).min(last),
+            Place::First => 0,
+            Place::Last => last,
+            Place::At(n) => n.saturating_sub(1).min(last),
+            Place::Onto(other) => match keys.iter().position(|k| k == other) {
+                Some(at) => at,
+                None => return false,
+            },
+        };
+        if target == from {
+            return false;
+        }
+        let moved = keys.remove(from);
+        keys.insert(target, moved);
+        // Keys of sessions that are not on screen right now keep their turn at the end.
+        let rest: Vec<String> = self
+            .order
+            .iter()
+            .filter(|k| !keys.contains(k))
+            .cloned()
+            .collect();
+        keys.extend(rest);
+        self.order = keys;
+        true
     }
 
     /// Directory of the manager session: chosen in the dashboard, else from the config.
@@ -215,5 +333,56 @@ impl State {
             .as_deref()
             .or(cfg.manager.cwd.as_deref())
             .map(expand)
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn tabs_move() {
+        let shown = keys(&["a", "b", "c", "d"]);
+        let mut state = State::default();
+        assert!(state.place(&shown, "c", &Place::Left));
+        assert_eq!(state.order, keys(&["a", "c", "b", "d"]));
+        let shown = state.order.clone();
+        assert!(state.place(&shown, "a", &Place::Last));
+        assert_eq!(state.order, keys(&["c", "b", "d", "a"]));
+        let shown = state.order.clone();
+        assert!(state.place(&shown, "a", &Place::At(2)));
+        assert_eq!(state.order, keys(&["c", "a", "b", "d"]));
+        let shown = state.order.clone();
+        // Dropped on another tab: it takes that tab's place.
+        assert!(state.place(&shown, "d", &Place::Onto("a".into())));
+        assert_eq!(state.order, keys(&["c", "d", "a", "b"]));
+        let shown = state.order.clone();
+        // Nothing to do: already first, unknown session, unknown target.
+        assert!(!state.place(&shown, "c", &Place::Left));
+        assert!(!state.place(&shown, "x", &Place::Right));
+        assert!(!state.place(&shown, "c", &Place::Onto("x".into())));
+        assert!(state.place(&shown, "c", &Place::At(99)));
+        assert_eq!(state.order, keys(&["d", "a", "b", "c"]));
+    }
+
+    #[test]
+    fn hidden_tabs_keep_their_turn() {
+        let mut state = State {
+            order: keys(&["a", "gone", "b"]),
+            ..State::default()
+        };
+        assert!(state.place(&keys(&["a", "b"]), "b", &Place::First));
+        assert_eq!(state.order, keys(&["b", "a", "gone"]));
+        state.labels.insert("gone".into(), "Old".into());
+        state.muted.insert("b".into());
+        assert_eq!(state.known().len(), 3);
+        state.forget("gone");
+        state.forget("b");
+        assert_eq!(state.order, keys(&["a"]));
+        assert!(state.labels.is_empty() && state.muted.is_empty());
     }
 }

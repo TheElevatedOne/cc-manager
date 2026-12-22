@@ -25,6 +25,12 @@ pub struct Saved {
     /// The options Claude Code was started with, without the ones that choose the conversation.
     #[serde(default)]
     pub args: Vec<String>,
+    /// The name the user gave it in the manager.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Its place among the tabs.
+    #[serde(default)]
+    pub place: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,16 +125,21 @@ impl Record {
 /// Notes the sessions that run now and returns the lost ones. The manager is left out: it has its own
 /// way of starting.
 pub fn observe(cfg: &Config, state: &State, sessions: &[Session]) -> Vec<Saved> {
-    let mut running: Vec<Saved> = sessions
+    let mut ordered = sessions.to_vec();
+    crate::sessions::arrange(&mut ordered, cfg, state);
+    let mut running: Vec<Saved> = ordered
         .iter()
-        .filter(|session| !session.is_manager(cfg, state))
-        .filter_map(|session| {
+        .enumerate()
+        .filter(|(_, session)| !session.is_manager(cfg, state))
+        .filter_map(|(place, session)| {
             let live = session.live.as_ref()?;
             Some(Saved {
                 session_id: live.session_id.clone(),
                 cwd: session.cwd.clone(),
-                name: session.name.clone(),
+                name: session.own_name.clone(),
                 args: claude::launch_args(live.pid),
+                label: state.labels.get(&session.key).cloned(),
+                place,
             })
         })
         .collect();
@@ -159,6 +170,8 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
     let mut record = Record::load();
     let mut done = Restored::default();
     let mut kept = Vec::new();
+    // In the order the tabs had.
+    record.lost.sort_by_key(|session| session.place);
     for session in std::mem::take(&mut record.lost) {
         let cwd = PathBuf::from(&session.cwd);
         if !cwd.is_dir() {
@@ -188,7 +201,17 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
             ..StartOptions::default()
         };
         match ops::start(cfg, exe, &options) {
-            Ok(name) => done.started.push(name),
+            Ok(name) => {
+                let key = format!("managed:{name}");
+                State::update(|state| {
+                    state.order.retain(|k| *k != key);
+                    state.order.push(key.clone());
+                    if let Some(label) = &session.label {
+                        state.labels.insert(key, label.clone());
+                    }
+                })?;
+                done.started.push(name)
+            }
             Err(error) => {
                 done.failed.push((session.name.clone(), error.to_string()));
                 kept.push(session);
@@ -211,6 +234,8 @@ mod tests {
             cwd: format!("/work/{id}"),
             name: id.into(),
             args: Vec::new(),
+            label: None,
+            place: 0,
         }
     }
 

@@ -1,7 +1,7 @@
 //! Drawing, in the manner of Claude Code itself: no boxes, thin rules, dim hints,
 //! a `❯` pointer and one accent colour. Everything else is the terminal's own palette.
 
-use super::{App, EFFORTS, Mode, NewForm, STARTS};
+use super::{App, EFFORTS, InputAction, Mode, NewForm, STARTS};
 use crate::fmt;
 use cc_manager_core::{
     claude, config,
@@ -199,6 +199,14 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
             if s.is_manager(&app.cfg, &app.state) {
                 name.push(Span::styled(" ★", Style::new().fg(accent(&app.cfg))));
             }
+            match s.shells {
+                0 => {}
+                1 => name.push(Span::styled(" · shell", dim())),
+                n => name.push(Span::styled(format!(" · {n} shells"), dim())),
+            }
+            if app.state.muted.contains(&s.key) {
+                name.push(Span::styled(" · muted", dim()));
+            }
             let changed = s
                 .last_change()
                 .map(|ms| fmt::ago((ms / 1000) as i64))
@@ -292,6 +300,9 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
 fn details(session: &Session) -> Vec<Line<'static>> {
     let stats = &session.stats;
     let mut parts: Vec<String> = Vec::new();
+    if session.own_name != session.name {
+        parts.push(format!("claude calls it {}", session.own_name));
+    }
     if let Some(live) = &session.live {
         parts.push(format!("pid {}", live.pid));
         if let Some(version) = &live.version {
@@ -590,7 +601,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             ];
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
-        Mode::Input { title, buf, .. } => {
+        Mode::Input { title, buf, action } => {
             let inner = panel(frame, app, 3, title);
             let width = inner.width.saturating_sub(5) as usize;
             let chars: Vec<char> = buf.chars().collect();
@@ -601,7 +612,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     Span::raw(tail.clone()),
                 ]),
                 Line::styled("─".repeat(inner.width as usize), dim()),
-                Line::styled("   Enter to send · Esc to cancel", dim()),
+                Line::styled(
+                    match action {
+                        InputAction::Rename(_) => "   Enter to save · Esc to cancel",
+                        _ => "   Enter to send · Esc to cancel",
+                    },
+                    dim(),
+                ),
             ];
             frame.render_widget(Paragraph::new(lines), inner);
             let x = inner.x + 3 + Line::from(tail.as_str()).width() as u16;

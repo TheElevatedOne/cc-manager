@@ -6,7 +6,7 @@ mod tui;
 use anyhow::{Result, bail};
 use cc_manager_core::{
     claude,
-    config::{self, Config, State},
+    config::{self, Config, Place, State},
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Session, StatsCache},
@@ -85,6 +85,27 @@ enum Cmd {
         #[arg(long)]
         no_enter: bool,
     },
+    /// Name the tab of a session; Claude Code's own name for it stays
+    Rename {
+        session: String,
+        /// The name; without one the tab has Claude Code's name again
+        name: Vec<String>,
+        /// The tmux server `session` is a session of (the keys of the bar use this)
+        #[arg(long, hide = true)]
+        socket: Option<std::path::PathBuf>,
+    },
+    /// Move the tab of a session
+    Move {
+        session: String,
+        /// left, right, first, last, or the place counted from 1
+        to: String,
+        /// The tmux server `session` is a session of (the keys of the bar use this)
+        #[arg(long, hide = true)]
+        socket: Option<std::path::PathBuf>,
+        /// Both are places in the bar: a tab was dropped on another
+        #[arg(long, hide = true)]
+        bar: bool,
+    },
     /// Print the screen of a session
     Peek {
         session: String,
@@ -145,7 +166,7 @@ fn load_sessions(cfg: &Config, with_stats: bool) -> Vec<Session> {
         StatsCache::default().fill(&mut list);
     }
     sessions::read_screens(cfg, &mut list);
-    sessions::sort(&mut list, cfg, &State::load());
+    sessions::arrange(&mut list, cfg, &State::load());
     list
 }
 
@@ -241,8 +262,22 @@ fn list(cfg: &Config, as_json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The session a command names: by anything `find` knows, or as the session of
+/// one tmux server.
+fn pick<'a>(
+    cfg: &Config,
+    list: &'a [Session],
+    session: &str,
+    socket: Option<&std::path::Path>,
+) -> Result<&'a Session> {
+    match socket {
+        Some(socket) => sessions::find_in_tmux(list, cfg, socket, session),
+        None => sessions::find(list, session),
+    }
+}
+
 fn attach(cfg: &Config, key: &str) -> Result<()> {
-    let (left, _) = ops::open(cfg, &State::load(), &std::env::current_exe()?, key)?;
+    let (left, _) = ops::open(cfg, &std::env::current_exe()?, key)?;
     if left == ops::Left::Ended {
         bail!("the session has ended");
     }
@@ -316,7 +351,7 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
     recovery::observe(cfg, &State::load(), &list);
     sessions::fill_modes(&mut list);
     sessions::read_screens(cfg, &mut list);
-    sessions::sort(&mut list, cfg, &State::load());
+    sessions::arrange(&mut list, cfg, &State::load());
     list.retain(|s| s.tmux(cfg).is_some());
     let here = |s: &Session| match &s.host {
         sessions::Host::Managed { session, .. } => real(&own) == wanted && session == current,
@@ -477,6 +512,73 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Attach { session } => {
             let list = load_sessions(&cfg, false);
             attach(&cfg, &sessions::find(&list, &session)?.key)
+        }
+        Cmd::Rename {
+            session,
+            name,
+            socket,
+        } => {
+            let list = load_sessions(&cfg, false);
+            let found = pick(&cfg, &list, &session, socket.as_deref())?;
+            let name = name
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let key = found.key.clone();
+            State::update(|state| match name.is_empty() {
+                true => drop(state.labels.remove(&key)),
+                false => drop(state.labels.insert(key, name.clone())),
+            })?;
+            match name.is_empty() {
+                true => println!("{} has its own name again", found.own_name),
+                false => println!("{} is now shown as {name}", found.own_name),
+            }
+            Ok(())
+        }
+        Cmd::Move {
+            session,
+            to,
+            socket,
+            bar,
+        } => {
+            let state = State::load();
+            let list = load_sessions(&cfg, false);
+            let shown = sessions::movable(&list, &cfg, &state);
+            let (found, place) = if bar {
+                // The places the bar numbers: the sessions that can be opened.
+                let tabs: Vec<&Session> = list.iter().filter(|s| s.tmux(&cfg).is_some()).collect();
+                let tab = |text: &str| {
+                    let place: usize = text.parse()?;
+                    tabs.get(place.wrapping_sub(1))
+                        .copied()
+                        .ok_or_else(|| anyhow::anyhow!("the bar has no tab {place}"))
+                };
+                let (from, onto) = (tab(&session)?, tab(&to)?);
+                let place = match onto.is_manager(&cfg, &state) {
+                    true => Place::First,
+                    false => Place::Onto(onto.key.clone()),
+                };
+                (from, place)
+            } else {
+                let place = match to.as_str() {
+                    "left" | "up" => Place::Left,
+                    "right" | "down" => Place::Right,
+                    "first" => Place::First,
+                    "last" => Place::Last,
+                    other => match other.parse::<usize>() {
+                        Ok(place) if place > 0 => Place::At(place),
+                        _ => bail!("'{to}' is not left, right, first, last or a place from 1"),
+                    },
+                };
+                (pick(&cfg, &list, &session, socket.as_deref())?, place)
+            };
+            if found.is_manager(&cfg, &state) {
+                bail!("the manager stays first");
+            }
+            let key = found.key.clone();
+            State::update(|state| state.place(&shown, &key, &place))?;
+            Ok(())
         }
         Cmd::Close { session } => {
             let list = load_sessions(&cfg, false);

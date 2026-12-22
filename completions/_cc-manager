@@ -109,6 +109,27 @@ _arguments "${_arguments_options[@]}" : \
 '*::text -- The text to send:_default' \
 && ret=0
 ;;
+(rename)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[The tmux server \`session\` is a session of (the keys of the bar use this)]:SOCKET:_files' \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+'*::name -- The name; without one the tab has Claude Code'\''s name again:_default' \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[The tmux server \`session\` is a session of (the keys of the bar use this)]:SOCKET:_files' \
+'--config=[Configuration file]:FILE:_files' \
+'--bar[Both are places in the bar\: a tab was dropped on another]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':session:_default' \
+':to -- left, right, first, last, or the place counted from 1:_default' \
+&& ret=0
+;;
 (peek)
 _arguments "${_arguments_options[@]}" : \
 '-l+[Number of lines from the bottom of the screen]:LINES:_default' \
@@ -215,6 +236,14 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (peek)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -271,6 +300,8 @@ _cc-manager_commands() {
 'close:Close a session; its conversation stays on disk' \
 'take-over:Move a session from another terminal here\: it is ended there and resumed here' \
 'send:Type a prompt into a session' \
+'rename:Name the tab of a session; Claude Code'\''s own name for it stays' \
+'move:Move the tab of a session' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
 'usage:Show the usage limits of the account' \
@@ -312,6 +343,8 @@ _cc-manager__subcmd__help_commands() {
 'close:Close a session; its conversation stays on disk' \
 'take-over:Move a session from another terminal here\: it is ended there and resumed here' \
 'send:Type a prompt into a session' \
+'rename:Name the tab of a session; Claude Code'\''s own name for it stays' \
+'move:Move the tab of a session' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
 'usage:Show the usage limits of the account' \
@@ -364,6 +397,11 @@ _cc-manager__subcmd__help__subcmd__manager_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help manager commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__help__subcmd__move_commands] )) ||
+_cc-manager__subcmd__help__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help move commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__help__subcmd__new_commands] )) ||
 _cc-manager__subcmd__help__subcmd__new_commands() {
     local commands; commands=()
@@ -373,6 +411,11 @@ _cc-manager__subcmd__help__subcmd__new_commands() {
 _cc-manager__subcmd__help__subcmd__peek_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help peek commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__rename_commands] )) ||
+_cc-manager__subcmd__help__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help rename commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__help__subcmd__restore_commands] )) ||
 _cc-manager__subcmd__help__subcmd__restore_commands() {
@@ -414,6 +457,11 @@ _cc-manager__subcmd__manager_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager manager commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__move_commands] )) ||
+_cc-manager__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager move commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__new_commands] )) ||
 _cc-manager__subcmd__new_commands() {
     local commands; commands=()
@@ -423,6 +471,11 @@ _cc-manager__subcmd__new_commands() {
 _cc-manager__subcmd__peek_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager peek commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__rename_commands] )) ||
+_cc-manager__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager rename commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__restore_commands] )) ||
 _cc-manager__subcmd__restore_commands() {
