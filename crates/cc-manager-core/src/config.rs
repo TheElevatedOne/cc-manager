@@ -66,9 +66,53 @@ pub struct Config {
     /// Read usage limits from the account's OAuth usage endpoint.
     pub oauth_usage: bool,
     pub manager: ManagerConfig,
+    pub notify: NotifyConfig,
+    /// Keep a small background process that watches the sessions: it sends the
+    /// notifications and notes which sessions are open, for after a restart.
+    pub watcher: bool,
     /// The file this was read from, when given explicitly.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+}
+
+/// When and how the user is told about a session.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotifyConfig {
+    pub enabled: bool,
+    /// Show desktop notifications (with `notify-send`).
+    pub desktop: bool,
+    /// A session waits for an answer: a permission, a question, a plan.
+    pub needs_you: bool,
+    /// A session has finished a turn that ran at least `min_work_secs`.
+    pub finished: bool,
+    pub min_work_secs: u64,
+    /// The program of a session exited with an error.
+    pub failed: bool,
+    /// A session is gone while it worked or waited.
+    pub ended: bool,
+    /// Nothing for the session that is on screen in the terminal in use.
+    pub quiet_when_viewing: bool,
+    /// A shell command run for every notification, with `CCM_EVENT`
+    /// (`needs-you`, `finished`, `failed`, `ended`), `CCM_SESSION`, `CCM_DIR`,
+    /// `CCM_DETAIL` and `CCM_TEXT` in its environment.
+    pub command: String,
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        NotifyConfig {
+            enabled: true,
+            desktop: true,
+            needs_you: true,
+            finished: true,
+            min_work_secs: 20,
+            failed: true,
+            ended: true,
+            quiet_when_viewing: true,
+            command: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -132,6 +176,8 @@ impl Default for Config {
             usage_refresh_secs: 300,
             oauth_usage: true,
             manager: ManagerConfig::default(),
+            notify: NotifyConfig::default(),
+            watcher: true,
             file: None,
         }
     }

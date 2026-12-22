@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use cc_manager_core::{
     claude,
     config::{self, Config, Place, State},
+    notify,
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Session, StatsCache},
@@ -110,6 +111,9 @@ enum Cmd {
         #[arg(long, hide = true)]
         bar: bool,
     },
+    /// Watch the sessions in the background: notifications, and the list of open
+    /// sessions for after a restart. Started by itself; only one runs
+    Watch,
     /// Print the screen of a session
     Peek {
         session: String,
@@ -349,6 +353,10 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
     let own = Tmux::managed(cfg).socket_path();
     let real = |p: &std::path::Path| p.canonicalize().unwrap_or(p.to_path_buf());
     let wanted = real(socket.unwrap_or(&own));
+    // The bar is drawn as long as a session is on screen: it keeps the watcher up.
+    if let Ok(exe) = std::env::current_exe() {
+        notify::ensure_watcher(cfg, &exe);
+    }
     // Every session that can be opened, in the order the next / previous keys follow.
     let mut list = sessions::discover(cfg);
     // The bar is drawn while a session is on screen, so the list of open sessions stays current.
@@ -388,6 +396,11 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
         if here(session) {
             out.push_str(&format!(
                 "#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default] #[norange]  "
+            ));
+        } else if phase.needs_you() {
+            // It waits for the user: the tab stands out among the others.
+            out.push_str(&format!(
+                "  {glyph}#[default fg=yellow bold] {name}#[default] #[norange]  "
             ));
         } else {
             out.push_str(&format!(
@@ -593,6 +606,10 @@ fn run(cli: Cli) -> Result<()> {
             let key = found.key.clone();
             State::update(|state| state.place(&shown, &key, &place))?;
             Ok(())
+        }
+        Cmd::Watch => {
+            let file = cfg.file.clone();
+            notify::watch(move || Config::load(file.as_deref()))
         }
         Cmd::Close { session } => {
             let list = load_sessions(&cfg, false);

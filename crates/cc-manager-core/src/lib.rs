@@ -2,6 +2,7 @@
 
 pub mod claude;
 pub mod config;
+pub mod notify;
 pub mod ops;
 pub mod projects;
 pub mod recovery;

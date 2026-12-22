@@ -80,6 +80,7 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
     if State::load().known().contains(&key) {
         State::update(|state| state.forget(&key))?;
     }
+    crate::notify::ensure_watcher(cfg, exe);
     Ok(name)
 }
 

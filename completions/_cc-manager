@@ -132,6 +132,13 @@ _arguments "${_arguments_options[@]}" : \
 ':to -- left, right, first, last, or the place counted from 1:_default' \
 && ret=0
 ;;
+(watch)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
 (peek)
 _arguments "${_arguments_options[@]}" : \
 '-l+[Number of lines from the bottom of the screen]:LINES:_default' \
@@ -246,6 +253,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(watch)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (peek)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -304,6 +315,7 @@ _cc-manager_commands() {
 'send:Type a prompt into a session' \
 'rename:Name the tab of a session; Claude Code'\''s own name for it stays' \
 'move:Move the tab of a session' \
+'watch:Watch the sessions in the background\: notifications, and the list of open sessions for after a restart. Started by itself; only one runs' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
 'usage:Show the usage limits of the account' \
@@ -347,6 +359,7 @@ _cc-manager__subcmd__help_commands() {
 'send:Type a prompt into a session' \
 'rename:Name the tab of a session; Claude Code'\''s own name for it stays' \
 'move:Move the tab of a session' \
+'watch:Watch the sessions in the background\: notifications, and the list of open sessions for after a restart. Started by itself; only one runs' \
 'peek:Print the screen of a session' \
 'manager:Show the manager session, or make a session the manager' \
 'usage:Show the usage limits of the account' \
@@ -444,6 +457,11 @@ _cc-manager__subcmd__help__subcmd__usage_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager help usage commands' commands "$@"
 }
+(( $+functions[_cc-manager__subcmd__help__subcmd__watch_commands] )) ||
+_cc-manager__subcmd__help__subcmd__watch_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help watch commands' commands "$@"
+}
 (( $+functions[_cc-manager__subcmd__hook_commands] )) ||
 _cc-manager__subcmd__hook_commands() {
     local commands; commands=()
@@ -503,6 +521,11 @@ _cc-manager__subcmd__take-over_commands() {
 _cc-manager__subcmd__usage_commands() {
     local commands; commands=()
     _describe -t commands 'cc-manager usage commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__watch_commands] )) ||
+_cc-manager__subcmd__watch_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager watch commands' commands "$@"
 }
 
 if [ "$funcstack[1]" = "_cc-manager" ]; then

@@ -6,6 +6,7 @@ mod ui;
 use anyhow::Result;
 use cc_manager_core::{
     config::{self, Config, Place, State},
+    notify,
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Host, Session, StatsCache},
@@ -693,6 +694,22 @@ impl App {
                     self.ask_name(&key);
                 }
             }
+            KeyCode::Char('M') => {
+                let Some(session) = self.current() else {
+                    return;
+                };
+                let (key, name) = (session.key.clone(), session.name.clone());
+                let muted = State::update(|state| match state.muted.remove(&key) {
+                    true => false,
+                    false => state.muted.insert(key.clone()),
+                });
+                match muted {
+                    Ok(true) => self.info(format!("no notifications for {name}")),
+                    Ok(false) => self.info(format!("notifications for {name} are on again")),
+                    Err(e) => self.error(e),
+                }
+                self.state = State::load();
+            }
             KeyCode::Char('s') => {
                 let Some(session) = self.current().cloned() else {
                     return;
@@ -1018,6 +1035,7 @@ pub fn run(cfg: Config) -> Result<()> {
     if tmux.running() {
         tmux.configure(&cfg, &exe)?;
     }
+    notify::ensure_watcher(&cfg, &exe);
     let shared = Arc::new(Shared::default());
     let (tx, rx) = mpsc::channel();
     {
