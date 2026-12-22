@@ -262,7 +262,7 @@ impl Tmux {
             "#{{W:#[range=window|#{{window_index}}] {name} #[norange]·,#[range=window|#{{window_index}}]#[nodim bold] {name} #[default dim]#[norange]·}}"
         );
         let in_claude = format!(
-            "{back} dashboard · {shell} shell · {prev}/{next} sessions · {left}/{right_short} move tab · {rename} rename · {attention} needs you · shift+pgup scroll",
+            "{back} dashboard · {shell} shell · {prev}/{next} sessions · {left}/{right_short} move tab · {rename} rename · {attention} needs you",
             back = label(key),
             shell = label(&cfg.shell_key),
             prev = label(&cfg.prev_key),
@@ -403,10 +403,12 @@ bind p set -s @cc-manager-request prev \\; detach-client
 bind C-p set -s @cc-manager-request prev \\; detach-client
 # Quit CC Manager from inside a session; the sessions keep running.
 bind Q set -s @cc-manager-request quit \\; detach-client
-# Scroll back without the prefix; the mouse wheel works too.
-bind -n S-PPage copy-mode -eu
-bind -T copy-mode S-PPage send-keys -X page-up
-bind -T copy-mode S-NPage send-keys -X page-down
+# No key of its own scrolls: Claude Code draws on the alternate screen, which has no
+# scrollback in tmux, and scrolls itself with the mouse wheel. The keys an earlier
+# version bound are taken out of a server that is still running.
+unbind -q -n S-PPage
+unbind -q -T copy-mode S-PPage
+unbind -q -T copy-mode S-NPage
 source-file -q {user_quoted}
 ",
             user = user.display(),
@@ -692,9 +694,13 @@ mod tests {
             tmux.new_session("a.b c", &dir, &argv, &[], None).unwrap(),
             "a-b-c-2"
         );
+        // A server that was configured by an older version still has its scroll key.
+        tmux.run(["bind", "-n", "S-PPage", "copy-mode", "-eu"])
+            .unwrap();
         tmux.configure(&cfg, exe).unwrap();
         tmux.configure(&cfg, exe).unwrap();
         let show = |args: &[&str]| tmux.run(args).unwrap().trim().to_string();
+        assert!(!show(&["list-keys"]).contains("S-PPage"));
         assert_eq!(show(&["show", "-gv", "status"]), "2");
         assert_eq!(show(&["show", "-gv", "@from-user"]), "yes");
         assert_eq!(
@@ -709,7 +715,6 @@ mod tests {
             "F2",
             "F3",
             "F4",
-            "S-PPage",
             "C-Enter",
             "MouseDown1Status",
             "MouseUp1Status",

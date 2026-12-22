@@ -347,7 +347,6 @@ pub fn session(cfg: &Config) -> Vec<Entry> {
         ),
         entry(spell(&cfg.shell_new_key), "one more shell"),
         entry(spell(&cfg.shell_next_key), "the next shell"),
-        entry("shift+pgup", "scroll back; the mouse wheel works too"),
     ];
     if cfg.ctrl_enter_newline {
         list.push(entry("ctrl+enter", "a new line in the prompt"));

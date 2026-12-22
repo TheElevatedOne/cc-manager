@@ -179,7 +179,7 @@ pub fn keys_hint(cfg: &Config, full: bool) -> Option<String> {
     }
     Some(if full {
         format!(
-            " {back} dashboard  |  Ctrl+B n / p next / previous session  |  Ctrl+B [ scroll  |  Ctrl+B Q quit CC Manager (sessions keep running)"
+            " {back} dashboard  |  Ctrl+B n / p next / previous session  |  Ctrl+B Q quit CC Manager (sessions keep running)"
         )
     } else if cfg.bind_foreign_detach {
         format!(" {back} dashboard  |  this tmux server keeps its own configuration")

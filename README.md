@@ -201,7 +201,6 @@ Every key is pressed on its own, like <kbd>Ctrl</kbd>+<kbd>Q</kbd>. The rule und
 | <kbd>F2</kbd> | To the shell of the session and back |
 | <kbd>Shift</kbd>+<kbd>F2</kbd> | One more shell |
 | <kbd>Ctrl</kbd>+<kbd>F2</kbd> | The next shell |
-| <kbd>Shift</kbd>+<kbd>PageUp</kbd> | Scroll back; <kbd>q</kbd> leaves scrolling. The mouse wheel works too |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | New line in the prompt, like <kbd>Shift</kbd>+<kbd>Enter</kbd>, instead of sending it |
 | Click on a tab | Open that session |
 | Drag a tab onto another | Move it there |
@@ -224,8 +223,12 @@ CC Manager therefore opens sessions through a translator for kitty's own keyboar
 changed in `kitty.conf`.
 
 tmux's own two-step keys also work: press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release it, then press the second key.
-<kbd>n</kbd> and <kbd>p</kbd> are next and previous session, <kbd>[</kbd> scrolls back, <kbd>d</kbd> returns to
-the dashboard and <kbd>Q</kbd> (capital) quits CC Manager without ending a session.
+<kbd>n</kbd> and <kbd>p</kbd> are next and previous session, <kbd>d</kbd> returns to the dashboard and
+<kbd>Q</kbd> (capital) quits CC Manager without ending a session.
+
+Scrolling is done with the mouse wheel. Claude Code scrolls its own screen, so there is no key for it here;
+in a shell the wheel scrolls back through its output, and <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>[</kbd> does the
+same from the keyboard.
 
 Nothing you do to CC Manager ends a session: not <kbd>q</kbd>, not quitting from inside a session, not closing
 the terminal. Only <kbd>x</kbd>, `cc-manager close` or `/exit` in the session do. Start `cc-manager` again to
