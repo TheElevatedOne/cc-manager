@@ -56,3 +56,8 @@ usage_refresh_secs = 300
 command = []
 # Extra environment for the manager session.
 env = {}
+# Give the manager the right to run cc-manager and tell it how (the text of `cc-manager guide`), through
+# .claude/settings.local.json in its directory.
+grant = true
+# Refuse the manager's commands that start a Claude session in a terminal or a tmux of its own.
+strict = true

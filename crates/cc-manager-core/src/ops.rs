@@ -96,6 +96,7 @@ pub fn start_manager(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     env.push(("CC_MANAGER_ROLE".into(), "manager".into()));
+    crate::role::sync(cfg, exe, state, None)?;
     let tmux = Tmux::managed(cfg);
     tmux.write_conf(cfg, exe)?;
     let name = if cfg.manager.command.is_empty() {

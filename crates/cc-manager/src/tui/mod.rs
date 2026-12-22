@@ -7,7 +7,7 @@ use anyhow::Result;
 use cc_manager_core::{
     config::{self, Config, State},
     ops::{self, Start, StartOptions},
-    projects,
+    projects, role,
     sessions::{self, Host, Session, StatsCache},
     tmux::Tmux,
     usage::{self, Usage},
@@ -425,6 +425,7 @@ impl App {
         };
         let (name, cwd) = (session.name.clone(), session.cwd.clone());
         let id = session.live.as_ref().map(|l| l.session_id.clone());
+        let before = self.state.manager_dir(&self.cfg);
         if session.is_manager(&self.cfg, &self.state) {
             self.state.manager_session_id = None;
             self.state.manager_cwd = None;
@@ -439,6 +440,8 @@ impl App {
             self.info(format!("{name} is now the manager"));
         }
         if let Err(e) = self.state.save() {
+            self.error(e);
+        } else if let Err(e) = role::sync(&self.cfg, &self.exe, &self.state, before.as_deref()) {
             self.error(e);
         }
         let list = std::mem::take(&mut self.sessions);
@@ -823,9 +826,12 @@ pub fn run(cfg: Config) -> Result<()> {
         let (cfg, shared) = (cfg.clone(), shared.clone());
         thread::spawn(move || usage_worker(cfg, shared, tx));
     }
+    let state = State::load();
+    // A manager chosen with an older version gets its rights now.
+    let granted = role::sync(&cfg, &exe, &state, None);
     let mut app = App {
         cfg,
-        state: State::load(),
+        state,
         exe,
         shared: shared.clone(),
         sessions: Vec::new(),
@@ -845,6 +851,9 @@ pub fn run(cfg: Config) -> Result<()> {
         quit: false,
         left_screen: false,
     };
+    if let Err(e) = granted {
+        app.error(e);
+    }
     let mut term = enter_screen();
     let result = app.main_loop(&mut term, &rx);
     if !app.left_screen {

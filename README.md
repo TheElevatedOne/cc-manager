@@ -72,8 +72,8 @@ The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x8
 `/usr`, built on Arch Linux:
 
 ```sh
-tar xf cc-manager-0.1.1-linux-x86_64.tar.gz
-sudo cp -a cc-manager-0.1.1-linux-x86_64/bin cc-manager-0.1.1-linux-x86_64/share /usr/local/
+tar xf cc-manager-0.1.2-linux-x86_64.tar.gz
+sudo cp -a cc-manager-0.1.2-linux-x86_64/bin cc-manager-0.1.2-linux-x86_64/share /usr/local/
 ```
 
 ### Building
@@ -178,6 +178,18 @@ runs in the manager directory.
 <kbd>g</kbd> opens it. When it is not running it is started with `[manager] command`, or with
 `claude --continue` in the manager directory. It gets `CC_MANAGER_ROLE=manager` in its environment.
 
+The manager has rights the other sessions do not. They are written to `.claude/settings.local.json` in the
+manager directory when the manager is chosen, and taken out again when it is cleared or moved:
+
+- it may run `cc-manager` without being asked for permission,
+- at every start, and after every compaction, Claude Code tells it how to run the sessions with
+  `cc-manager` (the text of `cc-manager guide`),
+- a shell command of its own that would start a Claude session in a terminal or in tmux is refused, so
+  every session it starts is hosted by CC Manager and shows up in the dashboard.
+
+A manager that is already running gets them the next time it starts. `[manager] grant = false` turns all
+of this off, `[manager] strict = false` only the refusing.
+
 ### Command line
 
 ```text
@@ -193,10 +205,16 @@ Commands:
   peek         Print the screen of a session
   manager      Show the manager session, or make a session the manager
   usage        Show the usage limits of the account
+  guide        Print how an agent runs the sessions with cc-manager; the manager session is told this
   completions  Print a shell completion script
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
       --config <FILE>  Configuration file [env: CC_MANAGER_CONFIG=]
+  -h, --help           Print help
+  -V, --version        Print version
+
+Without a command the dashboard opens.
 ```
 
 A session is named by its tmux name, its Claude Code name, its directory name, its pid or the start of its
@@ -242,6 +260,8 @@ is in [data/config.example.toml](data/config.example.toml).
 | `[manager] cwd` | unset | Directory of the manager session |
 | `[manager] command` | `[]` | Command that starts the manager session |
 | `[manager] env` | `{}` | Extra environment for the manager session |
+| `[manager] grant` | `true` | Give the manager the right to run `cc-manager` and tell it how, in `.claude/settings.local.json` of its directory |
+| `[manager] strict` | `true` | Refuse the manager's commands that start a session in a terminal or a tmux of its own |
 
 The manager chosen with <kbd>m</kbd> is kept in `~/.local/state/cc-manager/state.json`.
 

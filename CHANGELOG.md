@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
+- Added: the manager session has rights of its own. It may run `cc-manager` without being asked, Claude Code
+  tells it at every start how to run the sessions with it (`cc-manager guide`), and its attempts to start a
+  session in a terminal or a tmux of its own are refused. Set with `[manager] grant` and `[manager] strict`.
+- Changed: `cc-manager new -c` starts a fresh session when the project has no conversation to continue.
 - Fixed: in kitty, Shift+Enter and Ctrl+Enter inside a session sent the prompt instead of starting a new
   line. kitty refuses the key reporting tmux asks for, so sessions are now opened through a translator for
   kitty's keyboard protocol (`kitty_keys`).

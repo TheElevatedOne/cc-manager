@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "cc-manager"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "cc-manager-core",
@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "cc-manager-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "chrono",

@@ -5,6 +5,7 @@ pub mod config;
 pub mod ops;
 pub mod projects;
 pub mod relay;
+pub mod role;
 pub mod sessions;
 pub mod tmux;
 pub mod usage;

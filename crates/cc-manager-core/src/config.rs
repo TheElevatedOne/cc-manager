@@ -55,7 +55,7 @@ pub struct Config {
     pub file: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ManagerConfig {
     /// Directory of the manager session; a session running there is the manager.
@@ -64,6 +64,23 @@ pub struct ManagerConfig {
     pub command: Vec<String>,
     /// Extra environment for the manager session.
     pub env: BTreeMap<String, String>,
+    /// Give the manager session the right to run `cc-manager` and tell it how, through
+    /// `.claude/settings.local.json` in its directory.
+    pub grant: bool,
+    /// Refuse the manager's attempts to start a session in a terminal or a tmux of its own.
+    pub strict: bool,
+}
+
+impl Default for ManagerConfig {
+    fn default() -> Self {
+        Self {
+            cwd: None,
+            command: Vec::new(),
+            env: BTreeMap::new(),
+            grant: true,
+            strict: true,
+        }
+    }
 }
 
 impl Default for Config {

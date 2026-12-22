@@ -8,7 +8,7 @@ use cc_manager_core::{
     claude,
     config::{self, Config, State},
     ops::{self, Start, StartOptions},
-    projects,
+    projects, role,
     sessions::{self, Session, StatsCache},
     tmux::Tmux,
     usage::{self, Meter},
@@ -110,6 +110,11 @@ enum Cmd {
         #[arg(long, hide = true)]
         tmux: bool,
     },
+    /// Print how an agent runs the sessions with cc-manager; the manager session is told this
+    Guide,
+    /// Called by Claude Code in the manager session
+    #[command(hide = true)]
+    Hook { event: String },
     /// Print the session tabs for the tmux status bar
     #[command(hide = true)]
     StatusLine {
@@ -322,6 +327,39 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
     print!("{out}");
 }
 
+/// Claude Code runs this in the manager session: at its start to tell it how to run sessions, and before a
+/// shell command to refuse one that starts a session past CC Manager.
+fn hook(cfg: &Config, event: &str) {
+    use std::io::{IsTerminal, Read};
+    let mut input = String::new();
+    if !std::io::stdin().is_terminal() {
+        let _ = std::io::stdin().read_to_string(&mut input);
+    }
+    let input: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
+    let dir = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| input["cwd"].as_str().map(std::path::PathBuf::from));
+    if !role::is_manager(
+        cfg,
+        &State::load(),
+        input["session_id"].as_str(),
+        dir.as_deref(),
+    ) {
+        return;
+    }
+    match event {
+        "session-start" => print!("{}", role::GUIDE),
+        "pre-tool-use" if cfg.manager.strict => {
+            let command = input["tool_input"]["command"].as_str().unwrap_or_default();
+            if input["tool_name"] == "Bash" && role::starts_session_elsewhere(command) {
+                eprintln!("{}", role::REFUSAL);
+                std::process::exit(2);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     let cfg = Config::load(cli.config.as_deref())?;
     let exe = std::env::current_exe()?;
@@ -330,6 +368,14 @@ fn run(cli: Cli) -> Result<()> {
     };
     match command {
         Cmd::List { json } => list(&cfg, json),
+        Cmd::Guide => {
+            print!("{}", role::GUIDE);
+            Ok(())
+        }
+        Cmd::Hook { event } => {
+            hook(&cfg, &event);
+            Ok(())
+        }
         Cmd::New {
             dir,
             name,
@@ -345,6 +391,8 @@ fn run(cli: Cli) -> Result<()> {
                 Some(dir) => projects::resolve(&cfg, &dir)?,
                 None => std::env::current_dir()?,
             };
+            // Continuing a project that has no conversation yet would fail.
+            let cont = cont && projects::recent().contains(&cwd);
             let start = match resume {
                 _ if cont => Start::Continue,
                 Some(id) if id.is_empty() => Start::Pick,
@@ -363,9 +411,11 @@ fn run(cli: Cli) -> Result<()> {
             let session = ops::start(&cfg, &exe, &options)?;
             if manager {
                 let mut state = State::load();
+                let before = state.manager_dir(&cfg);
                 state.manager_session_id = None;
                 state.manager_cwd = Some(cwd.to_string_lossy().into_owned());
                 state.save()?;
+                role::sync(&cfg, &exe, &state, before.as_deref())?;
             }
             println!("{session}\t{}", cwd.display());
             if open {
@@ -416,6 +466,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Manager { session, clear } => {
             let mut state = State::load();
+            let before = state.manager_dir(&cfg);
             let list = load_sessions(&cfg, false);
             if clear {
                 state.manager_session_id = None;
@@ -427,6 +478,7 @@ fn run(cli: Cli) -> Result<()> {
                 state.manager_cwd = Some(found.cwd.clone());
                 state.save()?;
             }
+            role::sync(&cfg, &exe, &state, before.as_deref())?;
             match list.iter().find(|s| s.is_manager(&cfg, &state)) {
                 Some(s) => println!("{}\t{}\t{}", s.name, s.status(), s.cwd),
                 None => match state.manager_dir(&cfg) {
