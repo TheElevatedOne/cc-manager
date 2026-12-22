@@ -361,6 +361,17 @@ pub fn show_shell(cfg: &Config, session: &Session) -> Result<()> {
     }
 }
 
+/// Start the program of a failed session again, with the command it had.
+pub fn restart(cfg: &Config, session: &Session) -> Result<()> {
+    let Some((tmux, _, pane)) = session.tmux(cfg) else {
+        bail!("{} runs in another terminal, not in tmux", session.name)
+    };
+    if !session.dead {
+        bail!("{} is running", session.name)
+    }
+    tmux.run(["respawn-pane", "-k", "-t", pane]).map(|_| ())
+}
+
 /// End a session. The conversation stays on disk and can be resumed.
 pub fn close(cfg: &Config, session: &Session) -> Result<()> {
     match (&session.host, &session.live) {

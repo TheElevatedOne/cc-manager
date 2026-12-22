@@ -132,6 +132,8 @@ enum Action {
     TakeOver(String),
     /// Open the session; needs the terminal, so `key` runs it.
     Open(String),
+    /// Start the program of a failed session again.
+    Restart(String),
     /// Start the sessions again that were open when the computer went down.
     Restore,
     Forget,
@@ -701,6 +703,23 @@ impl App {
             return;
         }
         let key = session.key.clone();
+        // Nothing runs in a failed session: offer to start its program again. Its
+        // last output is in the preview.
+        if session.dead {
+            let exit = session
+                .exit
+                .map(|c| format!(" (exit {c})"))
+                .unwrap_or_default();
+            self.mode = Mode::Confirm {
+                text: format!(
+                    "{} failed{exit}; its last output is in the preview. Start it again?",
+                    session.name
+                ),
+                yes: true,
+                action: Action::Restart(key),
+            };
+            return;
+        }
         self.enter(term, &key);
     }
 
@@ -753,7 +772,7 @@ impl App {
     fn run_action(&mut self, term: &mut DefaultTerminal, action: Action) {
         let key = match &action {
             Action::Open(key) => return self.enter(term, &key.clone()),
-            Action::Close(key) | Action::TakeOver(key) => key.clone(),
+            Action::Close(key) | Action::TakeOver(key) | Action::Restart(key) => key.clone(),
             Action::Restore | Action::Forget => {
                 let result = match action {
                     Action::Restore => recovery::restore(&self.cfg, &self.exe, self.session_size())
@@ -786,6 +805,9 @@ impl App {
                     self.pending_select = Some(format!("managed:{name}"));
                     format!("{} now runs here as {name}", session.name)
                 })
+            }
+            Action::Restart(_) => {
+                ops::restart(&self.cfg, &session).map(|_| format!("started {} again", session.name))
             }
             Action::Restore | Action::Forget | Action::Open(_) => return,
         };

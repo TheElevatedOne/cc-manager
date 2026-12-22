@@ -248,9 +248,8 @@ impl Tmux {
         };
         let key = cfg.detach_key.as_str();
         let left = format!(
-            "#({exe} status-line --socket '#{{socket_path}}' --current '#{{session_name}}')"
+            "#({exe} status-line --socket '#{{socket_path}}' --current '#{{session_name}}' --width '#{{client_width}}')"
         );
-        let right = format!("#({exe} usage --tmux) ");
         let accent = cfg.tmux_accent();
         // The line under the bar: the windows of the session (Claude Code and its
         // shells) when there are shells, then the keys, on a rule.
@@ -368,6 +367,8 @@ set -s set-clipboard on
 set -g default-terminal tmux-256color
 set -g allow-passthrough on
 set -g history-limit 50000
+# The screen of a program that fails stays, so its error can be read.
+set -g remain-on-exit failed
 # Size of a session nobody has opened yet.
 set -g default-size 200x50
 set -g mouse {mouse}
@@ -380,7 +381,8 @@ set -g status-interval 2
 set -g status-style bg=default,fg=default
 set -g status-left-length 300
 set -g status-right-length 100
-# The bar. Its parts are mouse ranges: dashboard, and the number of each session.
+# The bar: the tabs, fitted to the width, and the usage at the right end.
+# Its parts are mouse ranges: dashboard, and the number of each session.
 set -g status-format[0] {bar}
 # A click on the name returns to the dashboard, a click on a session opens it, a
 # click on a window of the line below goes to it. A tab dropped on another tab
@@ -409,7 +411,8 @@ source-file -q {user_quoted}
             user = user.display(),
             mouse = on_off(cfg.mouse),
             status = if cfg.status_bar { "2" } else { "off" },
-            bar = quote(&format!("#[align=left]{left}#[align=right]{right}")),
+            // The command fits the tabs to the width and puts the usage at the right end.
+            bar = quote(&format!("#[align=left]{left}")),
             ctrl_enter = if cfg.ctrl_enter_newline {
                 // Claude Code submits on Ctrl+Enter when it runs in tmux; Alt+Enter is its newline.
                 "bind -n C-Enter if -F \"#{@cc-shell}\" { send-keys C-Enter } { send-keys M-Enter }\n"

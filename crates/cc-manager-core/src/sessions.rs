@@ -209,10 +209,19 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             }
             used_panes.push(id);
         }
+        // Until a session has a topic, Claude Code calls it by made-up words
+        // (`host-smooth-acorn`): the directory says more.
+        let made_up = |name: &str| {
+            session.name_source.as_deref() != Some("user")
+                && name.split('-').count() >= 3
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
         let name = session
             .name
             .clone()
-            .filter(|n| !n.trim().is_empty())
+            .filter(|n| !n.trim().is_empty() && !made_up(n))
             .unwrap_or_else(|| basename(&session.cwd));
         out.push(Session {
             key,
@@ -264,6 +273,18 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             exit: pane.exit.filter(|_| pane.dead),
             asks: None,
             screen_mode: None,
+        });
+    }
+    if !cfg.only_dirs.is_empty() {
+        let real = |p: std::path::PathBuf| p.canonicalize().unwrap_or(p);
+        let dirs: Vec<std::path::PathBuf> = cfg
+            .only_dirs
+            .iter()
+            .map(|d| real(crate::config::expand(d)))
+            .collect();
+        out.retain(|s| {
+            let cwd = real(std::path::PathBuf::from(&s.cwd));
+            dirs.iter().any(|dir| cwd.starts_with(dir))
         });
     }
     out

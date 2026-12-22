@@ -179,13 +179,10 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
                 .push((session.name, "its directory is gone".into()));
             continue;
         }
-        if claude::transcript_path(&session.session_id, &session.cwd)
-            .is_none_or(|file| !file.exists())
-        {
-            done.failed
-                .push((session.name, "it has no saved conversation".into()));
-            continue;
-        }
+        // Nothing was said in it yet: there is no conversation to resume, so the
+        // tab comes back with a new one.
+        let unsaid = claude::transcript_path(&session.session_id, &session.cwd)
+            .is_none_or(|file| !file.exists());
         // The configured arguments are added again when it starts.
         let own = cfg.default_args.len();
         let extra = if session.args.len() >= own && session.args[..own] == cfg.default_args[..] {
@@ -195,7 +192,10 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
         };
         let options = StartOptions {
             cwd,
-            start: Start::Resume(session.session_id.clone()),
+            start: match unsaid {
+                true => Start::New,
+                false => Start::Resume(session.session_id.clone()),
+            },
             extra_args: extra,
             size,
             ..StartOptions::default()

@@ -1,5 +1,6 @@
 //! Core of CC Manager: everything that is not drawing or argument parsing.
 
+pub mod bar;
 pub mod claude;
 pub mod config;
 pub mod keys;

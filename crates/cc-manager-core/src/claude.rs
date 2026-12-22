@@ -26,6 +26,8 @@ pub struct LiveSession {
     #[serde(default)]
     pub started_at: u64,
     pub name: Option<String>,
+    /// Who named the session: `user`, or `auto` for a name Claude Code made up.
+    pub name_source: Option<String>,
     pub status: Option<String>,
     /// What the session waits for while its status is `waiting`.
     pub waiting_for: Option<String>,

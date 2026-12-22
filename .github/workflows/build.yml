@@ -75,7 +75,7 @@ jobs:
           # No Claude Code here: `cat` stands in for it, so only the session handling is checked.
           dir=$(mktemp -d)
           export XDG_STATE_HOME="$dir/state"
-          printf 'claude_bin = "sh"\ndefault_args = ["-c", "cat"]\nsocket_name = "ci"\noauth_usage = false\n' > "$dir/config.toml"
+          printf 'claude_bin = "sh"\ndefault_args = ["-c", "cat"]\nsocket_name = "ci"\noauth_usage = false\nwatcher = false\n' > "$dir/config.toml"
           ccm() { ./target/release/cc-manager --config "$dir/config.toml" "$@"; }
           ccm list
           ccm usage
@@ -88,14 +88,45 @@ jobs:
           ccm status-line --current roundtrip | grep -q roundtrip
           ccm manager roundtrip | grep -q roundtrip
           ccm manager --clear
+          # Tabs: a name of their own and an order.
+          ccm new "$dir" --name second
+          ccm rename roundtrip First tab
+          ccm list | grep -q "First tab.*managed:roundtrip"
+          ccm move second first
+          ccm list | sed -n 2p | grep -q second
+          ccm rename roundtrip
+          ccm close second
+          # The model and effort of the manager go to every session; a session
+          # in a directory that has a conversation continues it.
+          ccm defaults --model sonnet --effort low | grep -q "sonnet.*set in the manager"
+          mkdir -p "$dir/project"
+          real=$(cd "$dir/project" && pwd -P)
+          saved="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$real" | sed 's/[^a-zA-Z0-9]/-/g')"
+          mkdir -p "$saved" && echo '{}' > "$saved/00000000-0000-0000-0000-000000000000.jsonl"
+          ccm new "$dir/project" --name goes-on
+          tmux -L ci list-panes -a -F '#{session_name} #{pane_start_command}' > "$dir/started"
+          grep -q "goes-on.*--continue.*--model sonnet.*--effort low" "$dir/started"
+          ccm new "$dir/project" --name fresh --fresh --model opus
+          tmux -L ci list-panes -a -F '#{session_name} #{pane_start_command}' > "$dir/started"
+          grep "^fresh " "$dir/started" | grep -q -- "--model opus"
+          ! grep "^fresh " "$dir/started" | grep -q -- "--continue"
+          ccm close goes-on
+          ccm close fresh
+          ccm defaults --reset
+          ccm keys | grep -q "back to the dashboard"
           ccm close roundtrip
           ! ccm list | grep -q roundtrip
           # A program that fails keeps its screen, marked as failed.
-          printf 'claude_bin = "sh"\ndefault_args = ["-c", "sleep 1; echo broken; exit 3"]\nsocket_name = "ci"\noauth_usage = false\n' > "$dir/config.toml"
+          printf 'claude_bin = "sh"\ndefault_args = ["-c", "sleep 1; echo broken; exit 3"]\nsocket_name = "ci"\noauth_usage = false\nwatcher = false\n' > "$dir/config.toml"
           ccm new "$dir" --name broken
           sleep 2
           ccm list | grep -q "broken.*failed"
           ccm peek broken | grep -q broken
+          # It can be started again, and fails again.
+          ccm restart broken
+          ccm list | grep -q "broken.*starting"
+          sleep 2
+          ccm list | grep -q "broken.*failed · exit 3"
           ccm close broken
 
       - name: Package

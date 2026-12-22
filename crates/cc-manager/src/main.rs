@@ -5,7 +5,7 @@ mod tui;
 
 use anyhow::{Result, bail};
 use cc_manager_core::{
-    claude,
+    bar, claude,
     config::{self, Config, Place, State},
     keys, notify,
     ops::{self, Start, StartOptions},
@@ -128,7 +128,13 @@ enum Cmd {
     Keys,
     /// Watch the sessions in the background: notifications, and the list of open
     /// sessions for after a restart. Started by itself; only one runs
-    Watch,
+    Watch {
+        /// Print every notification and why one was not sent
+        #[arg(short, long)]
+        verbose: bool,
+    },
+    /// Start the program of a failed session again
+    Restart { session: String },
     /// Print the screen of a session
     Peek {
         session: String,
@@ -177,6 +183,9 @@ enum Cmd {
         socket: Option<std::path::PathBuf>,
         #[arg(long, default_value = "")]
         current: String,
+        /// Width of the terminal; the tabs are fitted to it
+        #[arg(long)]
+        width: Option<usize>,
     },
     /// Print a shell completion script
     Completions { shell: clap_complete::Shell },
@@ -337,14 +346,7 @@ fn tmux_meter(label: &str, meter: Option<Meter>) -> Option<String> {
 fn usage_command(cfg: &Config, as_json: bool, refresh: bool, tmux: bool) -> Result<()> {
     let usage = usage::current(cfg, refresh);
     if tmux {
-        let meters: Vec<String> = [
-            tmux_meter("session", usage.five_hour),
-            tmux_meter("week", usage.seven_day),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        print!("{}", meters.join("#[dim] · #[default]"));
+        print!("{}", usage_meters(cfg));
     } else if as_json {
         println!("{}", serde_json::to_string_pretty(&usage)?);
     } else {
@@ -364,7 +366,12 @@ fn usage_command(cfg: &Config, as_json: bool, refresh: bool, tmux: bool) -> Resu
 }
 
 /// The left side of the tmux status bar: one tab per managed session.
-fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
+fn status_line(
+    cfg: &Config,
+    socket: Option<&std::path::Path>,
+    current: &str,
+    width: Option<usize>,
+) {
     let own = Tmux::managed(cfg).socket_path();
     let real = |p: &std::path::Path| p.canonicalize().unwrap_or(p.to_path_buf());
     let wanted = real(socket.unwrap_or(&own));
@@ -388,42 +395,56 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
         sessions::Host::External => false,
     };
     let accent = cfg.tmux_accent();
-    // Each part is a mouse range the click binding reads: `dashboard`, or the number of a session.
-    let mut out =
-        format!("#[range=user|dashboard]#[fg={accent} bold] ✻ CC Manager #[default]#[norange] ");
-    for (i, session) in list.iter().enumerate() {
-        out.push_str(&format!("#[range=user|{}]", i + 1));
-        let name = session.name.replace('#', "");
-        let phase = session.phase();
-        let colour = match phase.tone() {
-            Tone::Accent => format!("fg={accent}"),
-            Tone::Good => "fg=green".to_string(),
-            Tone::Warn => "fg=yellow bold".to_string(),
-            Tone::Bad => "fg=red".to_string(),
-            Tone::Quiet => "dim".to_string(),
-            Tone::Shell => "fg=magenta".to_string(),
-        };
-        let mut glyph = format!("#[{colour}]{}", phase.glyph());
-        // Plan mode shows on the tab, as Claude Code marks it itself.
-        if session.mode() == Some(Mode::Plan) {
-            glyph = format!("#[fg=cyan]⏸ #[default]{glyph}");
-        }
-        if here(session) {
-            out.push_str(&format!(
-                "#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default] #[norange]  "
-            ));
-        } else if phase.needs_you() {
-            // It waits for the user: the tab stands out among the others.
-            out.push_str(&format!(
-                "  {glyph}#[default fg=yellow bold] {name}#[default] #[norange]  "
-            ));
-        } else {
-            out.push_str(&format!(
-                "  {glyph}#[default dim] {name}#[default] #[norange]  "
-            ));
-        }
+    let tabs: Vec<bar::Tab> = list
+        .iter()
+        .map(|session| {
+            let phase = session.phase();
+            let colour = match phase.tone() {
+                Tone::Accent => format!("fg={accent}"),
+                Tone::Good => "fg=green".to_string(),
+                Tone::Warn => "fg=yellow bold".to_string(),
+                Tone::Bad => "fg=red".to_string(),
+                Tone::Quiet => "dim".to_string(),
+                Tone::Shell => "fg=magenta".to_string(),
+            };
+            // Plan mode shows on the tab, as Claude Code marks it itself.
+            let plan = session.mode() == Some(Mode::Plan);
+            bar::Tab {
+                name: session.name.clone(),
+                glyph: match plan {
+                    true => format!("#[fg=cyan]⏸ #[default]#[{colour}]{}", phase.glyph()),
+                    false => format!("#[{colour}]{}", phase.glyph()),
+                },
+                glyph_width: if plan { 3 } else { 1 },
+                current: here(session),
+                needs_you: phase.needs_you(),
+            }
+        })
+        .collect();
+    // With the width of the terminal known, the usage figures come from here too
+    // and keep their place at the right end however many tabs there are.
+    let usage = match width {
+        Some(_) => usage_meters(cfg),
+        None => String::new(),
+    };
+    let room = width.map_or(0, |w| w.saturating_sub(bar::drawn_width(&usage) + 2));
+    print!("{}", bar::layout(&tabs, room, &accent));
+    if !usage.is_empty() {
+        print!("#[align=right]{usage} ");
     }
-    print!("{out}");
+}
+
+/// The usage of the account as the bar shows it.
+fn usage_meters(cfg: &Config) -> String {
+    let usage = usage::current(cfg, false);
+    let meters: Vec<String> = [
+        tmux_meter("session", usage.five_hour),
+        tmux_meter("week", usage.seven_day),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    meters.join("#[dim] · #[default]")
 }
 
 /// Claude Code runs this in the manager session: at its start to tell it how to run sessions, and before a
@@ -673,9 +694,16 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Watch => {
+        Cmd::Watch { verbose } => {
             let file = cfg.file.clone();
-            notify::watch(move || Config::load(file.as_deref()))
+            notify::watch(move || Config::load(file.as_deref()), verbose)
+        }
+        Cmd::Restart { session } => {
+            let list = load_sessions(&cfg, false);
+            let found = sessions::find(&list, &session)?;
+            ops::restart(&cfg, found)?;
+            println!("started {} again", found.name);
+            Ok(())
         }
         Cmd::Close { session } => {
             let list = load_sessions(&cfg, false);
@@ -743,8 +771,12 @@ fn run(cli: Cli) -> Result<()> {
             refresh,
             tmux,
         } => usage_command(&cfg, json, refresh, tmux),
-        Cmd::StatusLine { socket, current } => {
-            status_line(&cfg, socket.as_deref(), &current);
+        Cmd::StatusLine {
+            socket,
+            current,
+            width,
+        } => {
+            status_line(&cfg, socket.as_deref(), &current, width.filter(|w| *w > 0));
             Ok(())
         }
         Cmd::Completions { shell } => {

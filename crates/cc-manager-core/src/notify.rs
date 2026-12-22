@@ -336,8 +336,11 @@ pub fn ensure_watcher(cfg: &Config, exe: &Path) {
 
 /// The watcher: look, note, tell, until no session is left for a minute.
 /// `load` reads the configuration again, so a change applies without a restart.
-pub fn watch(load: impl Fn() -> Result<Config>) -> Result<()> {
+pub fn watch(load: impl Fn() -> Result<Config>, verbose: bool) -> Result<()> {
     let Some(_lock) = take_lock() else {
+        if verbose {
+            println!("a watcher is running already: stop it first to watch here");
+        }
         return Ok(());
     };
     let exe = std::env::current_exe()?;
@@ -355,7 +358,7 @@ pub fn watch(load: impl Fn() -> Result<Config>) -> Result<()> {
         recovery::observe(&cfg, &state, &list);
         pruner.run(&list);
         let notes = tracker.step(started.elapsed().as_secs(), cfg.notify.min_work_secs, &list);
-        if cfg.notify.enabled && !notes.is_empty() {
+        if !notes.is_empty() {
             let viewed = match cfg.notify.quiet_when_viewing {
                 true => viewed(&cfg, &list),
                 false => HashSet::new(),
@@ -363,8 +366,22 @@ pub fn watch(load: impl Fn() -> Result<Config>) -> Result<()> {
             for note in notes {
                 let seen_anyway = viewed.contains(&note.key)
                     && matches!(note.kind, Kind::NeedsYou | Kind::Finished);
-                if note.kind.wanted(&cfg.notify) && !state.muted.contains(&note.key) && !seen_anyway
-                {
+                let why_not = if !cfg.notify.enabled {
+                    Some("notifications are off")
+                } else if !note.kind.wanted(&cfg.notify) {
+                    Some("this kind is turned off")
+                } else if state.muted.contains(&note.key) {
+                    Some("the session is muted")
+                } else if seen_anyway {
+                    Some("the session is on screen")
+                } else {
+                    None
+                };
+                if verbose {
+                    let outcome = why_not.map_or("sent".into(), |why| format!("not sent: {why}"));
+                    println!("{}: {} · {outcome}", note.title(), note.body());
+                }
+                if why_not.is_none() {
                     send(&cfg.notify, &note);
                 }
             }

@@ -17,6 +17,9 @@ pub struct Config {
     pub default_args: Vec<String>,
     /// Globs of project directories offered in the new-session dialog, e.g. `~/workdir/*/*`.
     pub project_roots: Vec<String>,
+    /// Show only the sessions in these directories and below them. Empty: all.
+    /// For a second manager that looks after one group of projects only.
+    pub only_dirs: Vec<String>,
     /// Models offered in the new-session dialog.
     pub models: Vec<String>,
     /// Model and effort every session gets that names none at its start. Empty:
@@ -160,6 +163,7 @@ impl Default for Config {
             models: ["fable", "opus", "sonnet", "haiku"]
                 .map(String::from)
                 .to_vec(),
+            only_dirs: Vec::new(),
             default_model: String::new(),
             default_effort: String::new(),
             socket_name: "cc-manager".into(),
