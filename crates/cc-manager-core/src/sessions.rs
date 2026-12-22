@@ -61,6 +61,11 @@ impl Session {
                     Phase::NeedsYou(_) if self.asks.is_some() => {
                         Phase::NeedsYou(self.asks.clone().unwrap_or_default())
                     }
+                    // It runs but has not said what it does: its screen holds a
+                    // question, such as which conversation to resume.
+                    Phase::Other(_) if self.unreported() && self.asks.is_some() => {
+                        Phase::NeedsYou(self.asks.clone().unwrap_or_default())
+                    }
                     phase => phase,
                 }
             }
@@ -70,6 +75,13 @@ impl Session {
                 None => Phase::Starting,
             },
         }
+    }
+
+    /// Claude Code lists the session but has not reported a status for it yet.
+    fn unreported(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.status.as_deref().is_none_or(|s| s.trim().is_empty()))
     }
 
     /// `busy`, `idle`, `waiting`, ... as Claude Code calls it; `starting` before it
@@ -328,7 +340,7 @@ pub fn read_screens(cfg: &Config, sessions: &mut [Session]) {
             let unclear = match session.phase() {
                 Phase::Starting => true,
                 Phase::NeedsYou(what) => what == "permission prompt",
-                _ => false,
+                _ => session.unreported(),
             };
             if unclear {
                 session.asks = status::read_screen(&screen).map(str::to_string);

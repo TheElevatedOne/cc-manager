@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.2.0
+
+- Added: every state of a session is shown: working, idle, done, failed with its exit code, and *needs you*
+  with the reason (permission prompt, question, plan approval, trust this folder, login, the conversation
+  picker). The first line of the dashboard counts the sessions that work and that need you.
+- Added: the permission mode of every session (plan, auto, accept edits, manual, bypass). Plan mode is
+  marked on the tab in the bar too.
+- Added: notifications. A watcher in the background sends a desktop notification when a session needs you,
+  has finished a turn of 20 seconds or more, failed or ended. `[notify]` chooses the events and can run a
+  command of your own, for a push to a phone; `M` mutes one session.
+- Added: a permission prompt or a question is answered from the dashboard with `y` and declined with `d`.
+  `a`, and `F7` inside a session, go to the next session that needs you.
+- Added: tabs can be moved (`Shift+↑` / `Shift+↓`, inside a session `Shift+F3` / `Shift+F4` or by dragging
+  the tab, `cc-manager move`) and named (`r`, inside a session `F6` or a right click, `cc-manager rename`).
+  Order and names survive a restart.
+- Added: more than one shell per session. `Shift+F2` opens one more, `Ctrl+F2` goes to the next, `s` in the
+  dashboard opens a session in its shell, and the rule under the bar lists the windows of the session.
+- Added: one model and effort for new sessions, set with `D` or `cc-manager defaults`. `/model` inside one
+  session no longer changes what the next session starts with.
+- Added: one prompt to several sessions (`Space` marks them, `i` sends) and a filter for the list (`/`).
+- Added: every dashboard key can be changed under `[keys]`; `cc-manager keys` lists them. `Ctrl+PageUp` and
+  `Ctrl+PageDown` also go to the previous and next session.
+- Added: a failed session is started again with `Enter` or `cc-manager restart`.
+- Added: `only_dirs` limits the manager to the sessions in some directories.
+- Changed: a session started in a directory that has a conversation continues it, in the dashboard and with
+  `cc-manager new`. `--fresh` starts a new conversation.
+- Changed: `F2` no longer closes the shell of a session. It switches between Claude and the shell, which
+  keeps running; `exit` closes it.
+- Changed: `r` names the tab instead of typing `/rename` into the session. Claude Code's name is kept.
+- Changed: when the tabs do not fit the bar, their names are cut and then only the tabs around the current
+  one are shown, so the usage limits stay in view.
+- Changed: the dashboard no longer cuts the names of the sessions while there is room. A narrow terminal
+  leaves out the directory first, then other columns.
+- Changed: a session Claude Code has only made-up words for is shown under the name of its directory.
+- Changed: `list --json` has `state`, `waiting_for`, `mode` and `shells`; `status` stays Claude Code's word.
+- Removed: `Shift+PageUp` inside a session. Claude Code scrolls its own screen with the mouse wheel, so the
+  key did nothing there.
+- Fixed: a session waiting at the trust question or at the conversation picker was shown as `starting` or
+  `running`.
+- Fixed: after a restart, a session in which nothing had been said yet was not brought back. It starts a new
+  conversation now.
+
 ## 0.1.3
 
 - Added: sessions that were open when the computer went down can be brought back. The dashboard says so

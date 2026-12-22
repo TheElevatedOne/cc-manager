@@ -449,6 +449,19 @@ mod tests {
     }
 
     #[test]
+    fn a_question_before_the_first_report_counts() {
+        // Claude Code lists the session but says nothing of it: its picker is open.
+        let mut quiet = session("a", "", None);
+        assert_eq!(quiet.phase(), Phase::Other("running".into()));
+        quiet.asks = Some("pick a conversation".into());
+        assert_eq!(quiet.phase(), Phase::NeedsYou("pick a conversation".into()));
+        // What Claude Code reports wins over what the screen seems to say.
+        let mut busy = session("b", "busy", None);
+        busy.asks = Some("pick a conversation".into());
+        assert_eq!(busy.phase(), Phase::Working);
+    }
+
+    #[test]
     fn what_is_already_so_is_no_news() {
         let mut tracker = Tracker::default();
         let list = [
