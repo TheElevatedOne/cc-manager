@@ -78,6 +78,7 @@ fn session_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
         {
             let mut list = sessions::discover(&cfg);
             stats.fill(&mut list);
+            sessions::read_screens(&cfg, &mut list);
             if tx.send(Msg::Sessions(list)).is_err() {
                 break;
             }

@@ -4,6 +4,7 @@
 use crate::{
     claude::{self, LiveSession, SessionTracker, Stats},
     config::{Config, State},
+    status::{self, Mode, Phase},
     tmux::Tmux,
 };
 use anyhow::{Result, bail};
@@ -34,17 +35,48 @@ pub struct Session {
     pub stats: Stats,
     /// The program has exited with an error; the pane still shows its last output.
     pub dead: bool,
+    /// The exit status of that program.
+    pub exit: Option<i32>,
+    /// What the screen asks for, where Claude Code's report does not say it.
+    pub asks: Option<String>,
+    /// Shells open beside the session.
+    pub shells: usize,
+    /// The permission mode its screen shows.
+    pub screen_mode: Option<Mode>,
 }
 
 impl Session {
-    /// `busy`, `idle`, ... as Claude Code reports it; `starting` before it reports
-    /// anything; `failed` when the program exited with an error.
-    pub fn status(&self) -> &str {
+    /// What the session is doing.
+    pub fn phase(&self) -> Phase {
         match &self.live {
-            Some(live) => live.status.as_deref().unwrap_or("running"),
-            None if self.dead => "failed",
-            None => "starting",
+            Some(live) => {
+                match Phase::from_report(live.status.as_deref(), live.waiting_for.as_deref()) {
+                    // The screen knows which kind of approval is open.
+                    Phase::NeedsYou(_) if self.asks.is_some() => {
+                        Phase::NeedsYou(self.asks.clone().unwrap_or_default())
+                    }
+                    phase => phase,
+                }
+            }
+            None if self.dead => Phase::Failed(self.exit),
+            None => match &self.asks {
+                Some(what) => Phase::NeedsYou(what.clone()),
+                None => Phase::Starting,
+            },
         }
+    }
+
+    /// `busy`, `idle`, `waiting`, ... as Claude Code calls it; `starting` before it
+    /// reports anything; `failed` when the program exited with an error.
+    pub fn status(&self) -> String {
+        self.phase().word().to_string()
+    }
+
+    /// The permission mode: what the screen shows, else what the transcript last
+    /// recorded (a dialog hides the line on the screen).
+    pub fn mode(&self) -> Option<Mode> {
+        self.screen_mode
+            .or_else(|| self.stats.mode.as_deref().and_then(Mode::parse))
     }
 
     pub fn host_label(&self) -> &'static str {
@@ -121,6 +153,13 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
                 let socket = socket.canonicalize().unwrap_or(socket);
                 if socket == own_socket {
                     match panes.iter().find(|p| p.pane == pane) {
+                        // Claude Code started by hand in a shell beside a session: a
+                        // session of its own, reached through the same tmux session.
+                        Some(p) if p.shell => Host::Tmux {
+                            socket,
+                            session: p.session.clone(),
+                            pane,
+                        },
                         Some(p) => Host::Managed {
                             session: p.session.clone(),
                             pane,
@@ -177,10 +216,25 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             live: Some(session),
             stats: Stats::default(),
             dead: false,
+            exit: None,
+            asks: None,
+            shells: 0,
+            screen_mode: None,
         });
     }
     // Managed panes in which Claude Code has not reported yet (or something else runs).
-    for pane in panes {
+    let shells = |session: &str| {
+        panes
+            .iter()
+            .filter(|p| p.shell && p.session == session)
+            .count()
+    };
+    for s in &mut out {
+        if let Host::Managed { session, .. } = &s.host {
+            s.shells = shells(session);
+        }
+    }
+    for pane in panes.iter().filter(|p| !p.shell).cloned() {
         let key = format!("managed:{}", pane.session);
         if out.iter().any(|s| s.key == key) {
             continue;
@@ -188,6 +242,7 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
         out.push(Session {
             key,
             name: pane.session.clone(),
+            shells: shells(&pane.session),
             host: Host::Managed {
                 session: pane.session,
                 pane: pane.pane,
@@ -196,9 +251,59 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             cwd: pane.cwd,
             stats: Stats::default(),
             dead: pane.dead,
+            exit: pane.exit.filter(|_| pane.dead),
+            asks: None,
+            screen_mode: None,
         });
     }
     out
+}
+
+/// Fill in only the permission mode of every session, without the other numbers.
+pub fn fill_modes(sessions: &mut [Session]) {
+    for session in sessions.iter_mut() {
+        let Some(live) = &session.live else { continue };
+        session.stats.mode = claude::transcript_path(&live.session_id, &live.cwd)
+            .and_then(|path| claude::tail_mode(&path));
+    }
+}
+
+/// Read the screen of every session that runs in tmux, one tmux call per server:
+/// the permission mode under the prompt, and what a session asks for where Claude
+/// Code's report leaves that open (before it reports at all: trust question, login;
+/// and which kind of approval a `permission prompt` is).
+pub fn read_screens(cfg: &Config, sessions: &mut [Session]) {
+    let mut servers: Vec<(Tmux, Vec<usize>)> = Vec::new();
+    for (i, session) in sessions.iter_mut().enumerate() {
+        session.asks = None;
+        session.screen_mode = None;
+        let Some((tmux, _, _)) = session.tmux(cfg) else {
+            continue;
+        };
+        match servers.iter_mut().find(|(t, _)| *t == tmux) {
+            Some((_, list)) => list.push(i),
+            None => servers.push((tmux, vec![i])),
+        }
+    }
+    for (tmux, list) in servers {
+        let panes: Vec<String> = list
+            .iter()
+            .filter_map(|i| sessions[*i].tmux(cfg).map(|(_, _, pane)| pane.to_string()))
+            .collect();
+        let panes: Vec<&str> = panes.iter().map(String::as_str).collect();
+        for (i, screen) in list.iter().zip(tmux.capture_many(&panes)) {
+            let session = &mut sessions[*i];
+            session.screen_mode = status::read_mode(&screen);
+            let unclear = match session.phase() {
+                Phase::Starting => true,
+                Phase::NeedsYou(what) => what == "permission prompt",
+                _ => false,
+            };
+            if unclear {
+                session.asks = status::read_screen(&screen).map(str::to_string);
+            }
+        }
+    }
 }
 
 /// Order for display: the manager first, then managed, other tmux, external; by name.

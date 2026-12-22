@@ -49,9 +49,13 @@ pub struct Pane {
     pub attached: bool,
     /// The program in the pane has exited with an error; its last output is still shown.
     pub dead: bool,
+    /// The exit status of that program.
+    pub exit: Option<i32>,
+    /// A shell opened beside the session, not the session itself.
+    pub shell: bool,
 }
 
-const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_current_path}";
+const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_dead_status}\t#{@cc-shell}\t#{pane_current_path}";
 
 impl Tmux {
     /// The server that hosts the sessions started by the manager.
@@ -136,7 +140,7 @@ impl Tmux {
         };
         out.lines()
             .filter_map(|line| {
-                let mut f = line.splitn(7, '\t');
+                let mut f = line.splitn(9, '\t');
                 Some(Pane {
                     session: f.next()?.to_string(),
                     pane: f.next()?.to_string(),
@@ -144,6 +148,8 @@ impl Tmux {
                     created: f.next()?.parse().unwrap_or(0),
                     attached: f.next()? != "0",
                     dead: f.next()? == "1",
+                    exit: f.next()?.parse().ok(),
+                    shell: !matches!(f.next()?, "" | "0"),
                     cwd: f.next().unwrap_or("").to_string(),
                 })
             })
@@ -453,6 +459,38 @@ source-file -q {user_quoted}
         let text = self.run(args)?;
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         Ok(lines.join("\n"))
+    }
+
+    /// The visible screen of several panes with one call to tmux. A pane that is
+    /// gone gives an empty screen.
+    pub fn capture_many(&self, panes: &[&str]) -> Vec<String> {
+        const MARK: &str = "\u{1e}cc-manager-next\u{1e}";
+        if panes.is_empty() {
+            return Vec::new();
+        }
+        let mut args: Vec<&str> = Vec::new();
+        for pane in panes {
+            // `if-shell -F` keeps the list going when a pane has just closed.
+            args.extend(["capture-pane", "-p", "-t", pane, ";"]);
+            args.extend(["display-message", "-p", MARK, ";"]);
+        }
+        args.pop();
+        match self.run(args) {
+            Ok(out) => {
+                let mut screens: Vec<String> = out
+                    .split(MARK)
+                    .take(panes.len())
+                    .map(|s| s.trim_matches('\n').to_string())
+                    .collect();
+                screens.resize(panes.len(), String::new());
+                screens
+            }
+            // One pane failed the whole list: ask for each on its own.
+            Err(_) => panes
+                .iter()
+                .map(|pane| self.capture(pane, false, false).unwrap_or_default())
+                .collect(),
+        }
     }
 
     /// Type `text` into a pane and, when `enter`, submit it.

@@ -10,6 +10,7 @@ use cc_manager_core::{
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Session, StatsCache},
+    status::{Mode, Phase, Tone},
     tmux::Tmux,
     usage::{self, Meter},
 };
@@ -143,6 +144,7 @@ fn load_sessions(cfg: &Config, with_stats: bool) -> Vec<Session> {
     if with_stats {
         StatsCache::default().fill(&mut list);
     }
+    sessions::read_screens(cfg, &mut list);
     sessions::sort(&mut list, cfg, &State::load());
     list
 }
@@ -157,6 +159,13 @@ fn list(cfg: &Config, as_json: bool) -> Result<()> {
                 json!({
                     "name": s.name,
                     "status": s.status(),
+                    "state": s.phase().label(),
+                    "waiting_for": match s.phase() {
+                        Phase::NeedsYou(what) => Some(what),
+                        _ => None,
+                    },
+                    "mode": s.mode(),
+                    "shells": s.shells,
                     "cwd": s.cwd,
                     "host": s.host_label(),
                     "tmux": s.tmux_session(),
@@ -180,7 +189,10 @@ fn list(cfg: &Config, as_json: bool) -> Result<()> {
             let star = if s.is_manager(cfg, &state) { "*" } else { "" };
             [
                 format!("{}{star}", s.name),
-                s.status().to_string(),
+                match s.mode() {
+                    Some(mode @ Mode::Plan) => format!("{} · {}", s.phase().label(), mode.label()),
+                    _ => s.phase().label(),
+                },
                 s.stats
                     .model
                     .as_deref()
@@ -302,6 +314,8 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
     let mut list = sessions::discover(cfg);
     // The bar is drawn while a session is on screen, so the list of open sessions stays current.
     recovery::observe(cfg, &State::load(), &list);
+    sessions::fill_modes(&mut list);
+    sessions::read_screens(cfg, &mut list);
     sessions::sort(&mut list, cfg, &State::load());
     list.retain(|s| s.tmux(cfg).is_some());
     let here = |s: &Session| match &s.host {
@@ -318,14 +332,20 @@ fn status_line(cfg: &Config, socket: Option<&std::path::Path>, current: &str) {
     for (i, session) in list.iter().enumerate() {
         out.push_str(&format!("#[range=user|{}]", i + 1));
         let name = session.name.replace('#', "");
-        let glyph = match session.status() {
-            "busy" => format!("#[fg={accent}]✻"),
-            "idle" => "#[fg=green]●".to_string(),
-            "shell" => "#[fg=magenta]!".to_string(),
-            "starting" => "#[dim]·".to_string(),
-            "failed" => "#[fg=red]●".to_string(),
-            _ => "#[fg=yellow]●".to_string(),
+        let phase = session.phase();
+        let colour = match phase.tone() {
+            Tone::Accent => format!("fg={accent}"),
+            Tone::Good => "fg=green".to_string(),
+            Tone::Warn => "fg=yellow bold".to_string(),
+            Tone::Bad => "fg=red".to_string(),
+            Tone::Quiet => "dim".to_string(),
+            Tone::Shell => "fg=magenta".to_string(),
         };
+        let mut glyph = format!("#[{colour}]{}", phase.glyph());
+        // Plan mode shows on the tab, as Claude Code marks it itself.
+        if session.mode() == Some(Mode::Plan) {
+            glyph = format!("#[fg=cyan]⏸ #[default]{glyph}");
+        }
         if here(session) {
             out.push_str(&format!(
                 "#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default] #[norange]  "

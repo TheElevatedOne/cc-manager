@@ -3,7 +3,12 @@
 
 use super::{App, EFFORTS, Mode, NewForm, STARTS};
 use crate::fmt;
-use cc_manager_core::{claude, config, sessions::Session, usage::Meter};
+use cc_manager_core::{
+    claude, config,
+    sessions::Session,
+    status::{self, Phase, Tone},
+    usage::Meter,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -35,30 +40,28 @@ fn dim() -> Style {
 /// Glyph, its style and the word for a status.
 fn status(app: &App, session: &Session) -> (String, Style, String) {
     let attention = app.attention.contains(&session.key);
-    match session.status() {
-        "busy" => {
+    let phase = session.phase();
+    let style = match phase.tone() {
+        Tone::Accent => Style::new().fg(accent(&app.cfg)),
+        Tone::Good if attention => Style::new().fg(Color::Green).bold(),
+        Tone::Good | Tone::Quiet => dim(),
+        Tone::Warn => Style::new().fg(Color::Yellow).bold(),
+        Tone::Bad => Style::new().fg(Color::Red),
+        Tone::Shell => Style::new().fg(Color::Magenta),
+    };
+    let glyph = match phase {
+        Phase::Working => {
             let frame = (app.started.elapsed().as_millis() / 140) as usize % SPINNER.len();
-            (
-                SPINNER[frame].into(),
-                Style::new().fg(accent(&app.cfg)),
-                "working".into(),
-            )
+            SPINNER[frame]
         }
-        "idle" if attention => (
-            "●".into(),
-            Style::new().fg(Color::Green).bold(),
-            "done".into(),
-        ),
-        "idle" => ("●".into(), dim(), "idle".into()),
-        "shell" => ("!".into(), Style::new().fg(Color::Magenta), "shell".into()),
-        "starting" => ("·".into(), dim(), "starting".into()),
-        "failed" => ("●".into(), Style::new().fg(Color::Red), "failed".into()),
-        other => (
-            "●".into(),
-            Style::new().fg(Color::Yellow),
-            other.to_string(),
-        ),
-    }
+        _ => phase.glyph(),
+    };
+    let label = match phase {
+        // Finished while nobody looked.
+        Phase::Idle if attention => "done".to_string(),
+        _ => phase.label(),
+    };
+    (glyph.into(), style, label)
 }
 
 fn level_colour(percent: f64) -> Color {
@@ -128,15 +131,27 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
         }
         (None, at) => format!("{} · {}", usage.source, fmt::since(at)),
     };
-    let count = match app.sessions.len() {
+    let mut count = match app.sessions.len() {
         _ if !app.loaded => String::new(),
         1 => "  1 session".into(),
         n => format!("  {n} sessions"),
+    };
+    let phases: Vec<Phase> = app.sessions.iter().map(Session::phase).collect();
+    let working = phases.iter().filter(|p| p.working()).count();
+    let waiting = phases.iter().filter(|p| p.needs_you()).count();
+    if working > 0 {
+        count.push_str(&format!(" · {working} working"));
+    }
+    let needs = match waiting {
+        0 => String::new(),
+        1 => " · 1 needs you".into(),
+        n => format!(" · {n} need you"),
     };
     let title = Line::from(vec![
         Span::styled(" ✻ CC Manager", Style::new().fg(accent(&app.cfg)).bold()),
         Span::styled(concat!(" ", env!("CARGO_PKG_VERSION")), dim()),
         Span::styled(count, dim()),
+        Span::styled(needs, Style::new().fg(Color::Yellow).bold()),
     ]);
     let mut spans = vec![Span::raw("   ")];
     spans.extend(meter("Session", usage.five_hour, true));
@@ -163,6 +178,7 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
         "",
         "Status",
         "Name",
+        "Mode",
         "Model",
         "Effort",
         "Context",
@@ -200,6 +216,15 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
                     Span::styled(format!(" {word}"), style),
                 ])),
                 Cell::from(Line::from(name)),
+                Cell::from(match s.mode() {
+                    // Plan mode stands out: nothing is changed while it is on.
+                    Some(mode @ status::Mode::Plan) => Span::styled(
+                        format!("{} {}", mode.glyph(), mode.label()),
+                        Style::new().fg(Color::Cyan).bold(),
+                    ),
+                    Some(mode) => Span::styled(mode.label(), dim()),
+                    None => Span::raw(""),
+                }),
                 Cell::from(
                     s.stats
                         .model
@@ -217,11 +242,20 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
             if selected { row.bold() } else { row }
         })
         .collect();
+    // The status column is as wide as its longest text, within reason.
+    let status_width = app
+        .sessions
+        .iter()
+        .map(|s| status(app, s).2.chars().count() + 2)
+        .max()
+        .unwrap_or(0)
+        .clamp(10, 34) as u16;
     let widths = [
         Constraint::Length(1),
         Constraint::Length(2),
-        Constraint::Length(10),
+        Constraint::Length(status_width),
         Constraint::Fill(3),
+        Constraint::Length(12),
         Constraint::Length(12),
         Constraint::Length(6),
         Constraint::Length(7),
@@ -255,7 +289,7 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn details(session: &Session) -> Line<'static> {
+fn details(session: &Session) -> Vec<Line<'static>> {
     let stats = &session.stats;
     let mut parts: Vec<String> = Vec::new();
     if let Some(live) = &session.live {
@@ -288,7 +322,11 @@ fn details(session: &Session) -> Line<'static> {
         }
         parts.push(format!("{} responses", stats.responses));
     }
-    Line::styled(format!("    ⎿  {}", parts.join(" · ")), dim())
+    let mut lines = vec![Line::styled(format!("    ⎿  {}", parts.join(" · ")), dim())];
+    if let Some(prompt) = &stats.last_prompt {
+        lines.push(Line::styled(format!("       last prompt: {prompt}"), dim()));
+    }
+    lines
 }
 
 fn preview(frame: &mut Frame, area: Rect, app: &App) {
@@ -521,7 +559,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         let rows = (app.sessions.len() as u16 + 1).clamp(2, (body.height / 2).max(2));
         let [list, info, title, screen] = Layout::vertical([
             Constraint::Length(rows),
-            Constraint::Length(1),
+            Constraint::Length(2),
             Constraint::Length(1),
             Constraint::Min(2),
         ])

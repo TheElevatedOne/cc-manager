@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{BufRead, BufReader, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -27,7 +27,11 @@ pub struct LiveSession {
     pub started_at: u64,
     pub name: Option<String>,
     pub status: Option<String>,
+    /// What the session waits for while its status is `waiting`.
+    pub waiting_for: Option<String>,
     pub status_updated_at: Option<u64>,
+    /// When the user last sent a prompt, Unix milliseconds.
+    pub prompted_at: Option<u64>,
     pub updated_at: Option<u64>,
     pub version: Option<String>,
     pub kind: Option<String>,
@@ -158,6 +162,22 @@ pub fn transcript_path(session_id: &str, cwd: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The permission mode a transcript recorded last, read from its end only: cheap
+/// enough for the bar, which starts a new process every time it is drawn.
+pub fn tail_mode(transcript: &Path) -> Option<String> {
+    const TAIL: u64 = 512 * 1024;
+    let mut file = File::open(transcript).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let key = "\"permissionMode\":\"";
+    let at = text.rfind(key)? + key.len();
+    let mode = text[at..].split('"').next()?;
+    (!mode.is_empty() && mode.len() < 40).then(|| mode.to_string())
+}
+
 /// Numbers read from a transcript.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Stats {
@@ -175,6 +195,10 @@ pub struct Stats {
     pub subagents: u64,
     /// Unix seconds of the last response.
     pub last_response: Option<i64>,
+    /// The permission mode as the transcript last recorded it (`plan`, `auto`, ...).
+    pub mode: Option<String>,
+    /// The last prompt the user sent, shortened.
+    pub last_prompt: Option<String>,
 }
 
 impl Stats {
@@ -193,6 +217,10 @@ struct Record {
     #[serde(rename = "isSidechain", default)]
     sidechain: bool,
     timestamp: Option<String>,
+    #[serde(rename = "permissionMode")]
+    permission_mode: Option<String>,
+    #[serde(rename = "lastPrompt")]
+    last_prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +251,8 @@ struct FileTracker {
     effort: Option<String>,
     context: u64,
     last_timestamp: Option<String>,
+    mode: Option<String>,
+    last_prompt: Option<String>,
 }
 
 impl FileTracker {
@@ -236,6 +266,8 @@ impl FileTracker {
             effort: None,
             context: 0,
             last_timestamp: None,
+            mode: None,
+            last_prompt: None,
         }
     }
 
@@ -270,6 +302,24 @@ impl FileTracker {
         let Ok(text) = std::str::from_utf8(line) else {
             return;
         };
+        // The two small records that say how the session is set up.
+        if text.contains("\"type\":\"permission-mode\"")
+            || text.contains("\"type\":\"last-prompt\"")
+        {
+            if let Ok(record) = serde_json::from_str::<Record>(text) {
+                match record.kind.as_str() {
+                    "permission-mode" => self.mode = record.permission_mode.or(self.mode.take()),
+                    "last-prompt" => {
+                        if let Some(prompt) = record.last_prompt {
+                            let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+                            self.last_prompt = Some(line.chars().take(300).collect());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if !text.contains("\"type\":\"assistant\"") {
             return;
         }
@@ -366,6 +416,8 @@ impl SessionTracker {
                 .as_deref()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp()),
+            mode: self.main.mode.clone(),
+            last_prompt: self.main.last_prompt.clone(),
         }
     }
 }
