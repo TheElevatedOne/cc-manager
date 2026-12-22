@@ -523,7 +523,19 @@ fn new_form(frame: &mut Frame, app: &App, form: &NewForm) {
             None => Line::from(""),
         });
     }
-    lines.push(choice(1, STARTS[form.start]));
+    let mut start = choice(1, STARTS[form.start]);
+    // Why it starts this way.
+    let why = match (form.start, &form.running, form.saved) {
+        (0, Some((_, name)), _) => format!("{name} already runs in this directory"),
+        (0, None, None) => "nothing is saved for this directory yet".to_string(),
+        (0, None, Some(_)) => "the saved conversation is left alone".to_string(),
+        (1, Some((_, name)), _) => format!("{name} is on it: Enter offers to open that session"),
+        (1, None, Some(at)) => format!("last used {}", fmt::since(at)),
+        (1, None, None) => "nothing is saved here: a new conversation starts".to_string(),
+        _ => String::new(),
+    };
+    start.push_span(Span::styled(format!("  {why}"), dim()));
+    lines.push(start);
     lines.push(choice(2, &form.models[form.model]));
     lines.push(choice(3, EFFORTS[form.effort]));
     lines.push(Line::from(vec![

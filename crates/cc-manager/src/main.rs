@@ -46,9 +46,13 @@ enum Cmd {
         /// Name of the session
         #[arg(short, long)]
         name: Option<String>,
-        /// Continue the latest conversation of the directory
-        #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
+        /// Continue the latest conversation of the directory. This is what happens
+        /// anyway when the directory has one
+        #[arg(short = 'c', long = "continue", conflicts_with_all = ["resume", "fresh"])]
         cont: bool,
+        /// Start a new conversation even when the directory has one
+        #[arg(short, long, conflicts_with = "resume")]
+        fresh: bool,
         /// Resume a conversation by id; without an id Claude Code shows its picker
         #[arg(short, long, value_name = "ID", num_args = 0..=1, default_missing_value = "")]
         resume: Option<String>,
@@ -465,7 +469,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::New {
             dir,
             name,
-            cont,
+            cont: _,
+            fresh,
             resume,
             model,
             effort,
@@ -477,13 +482,22 @@ fn run(cli: Cli) -> Result<()> {
                 Some(dir) => projects::resolve(&cfg, &dir)?,
                 None => std::env::current_dir()?,
             };
-            // Continuing a project that has no conversation yet would fail.
-            let cont = cont && projects::recent().contains(&cwd);
+            // A directory that has a conversation goes on with it, so the work can
+            // continue at once. Not while a session is on that conversation already.
             let start = match resume {
-                _ if cont => Start::Continue,
                 Some(id) if id.is_empty() => Start::Pick,
                 Some(id) => Start::Resume(id),
-                None => Start::New,
+                None if fresh || projects::last_conversation(&cwd).is_none() => Start::New,
+                None => match sessions::running_in(&sessions::discover(&cfg), &cwd) {
+                    Some(running) => {
+                        eprintln!(
+                            "{} already runs in this directory: this session starts a new conversation",
+                            running.name
+                        );
+                        Start::New
+                    }
+                    None => Start::Continue,
+                },
             };
             let options = StartOptions {
                 cwd: cwd.clone(),

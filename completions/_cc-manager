@@ -56,8 +56,10 @@ _arguments "${_arguments_options[@]}" : \
 '-e+[Effort of the session]:EFFORT:(low medium high xhigh max)' \
 '--effort=[Effort of the session]:EFFORT:(low medium high xhigh max)' \
 '--config=[Configuration file]:FILE:_files' \
-'(-r --resume)-c[Continue the latest conversation of the directory]' \
-'(-r --resume)--continue[Continue the latest conversation of the directory]' \
+'(-r --resume -f --fresh)-c[Continue the latest conversation of the directory. This is what happens anyway when the directory has one]' \
+'(-r --resume -f --fresh)--continue[Continue the latest conversation of the directory. This is what happens anyway when the directory has one]' \
+'(-r --resume)-f[Start a new conversation even when the directory has one]' \
+'(-r --resume)--fresh[Start a new conversation even when the directory has one]' \
 '-a[Open the session after starting it]' \
 '--attach[Open the session after starting it]' \
 '--manager[Make the session the manager]' \

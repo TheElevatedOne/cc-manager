@@ -382,6 +382,16 @@ impl Pruner {
     }
 }
 
+/// A session in which Claude Code runs in `dir`. A second one must not continue
+/// the same conversation.
+pub fn running_in<'a>(sessions: &'a [Session], dir: &std::path::Path) -> Option<&'a Session> {
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or(p.to_path_buf());
+    let dir = real(dir);
+    sessions
+        .iter()
+        .find(|s| s.live.is_some() && real(std::path::Path::new(&s.cwd)) == dir)
+}
+
 /// The session a tmux server calls `name`: how the keys of the bar say which
 /// session they were pressed in.
 pub fn find_in_tmux<'a>(

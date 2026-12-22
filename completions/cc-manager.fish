@@ -61,7 +61,8 @@ high\t''
 xhigh\t''
 max\t''"
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -l config -d 'Configuration file' -r -F
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s c -l continue -d 'Continue the latest conversation of the directory'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s c -l continue -d 'Continue the latest conversation of the directory. This is what happens anyway when the directory has one'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s f -l fresh -d 'Start a new conversation even when the directory has one'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s a -l attach -d 'Open the session after starting it'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -l manager -d 'Make the session the manager'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand new" -s h -l help -d 'Print help'

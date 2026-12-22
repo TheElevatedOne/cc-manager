@@ -23,6 +23,24 @@ fn transcript_cwd(path: &Path) -> Option<PathBuf> {
     values.next()?.ok().map(PathBuf::from)
 }
 
+/// When the latest conversation of a directory was written: the one
+/// `claude --continue` picks up there. None when the directory has none.
+pub fn last_conversation(dir: &Path) -> Option<SystemTime> {
+    let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    let project = claude::claude_dir()
+        .join("projects")
+        .join(claude::slug(&dir.to_string_lossy()));
+    fs::read_dir(project)
+        .ok()?
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|f| {
+            let meta = f.metadata().ok()?;
+            (meta.len() > 0).then(|| meta.modified().ok())?
+        })
+        .max()
+}
+
 /// Directories with a saved conversation, most recently used first.
 pub fn recent() -> Vec<PathBuf> {
     let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();

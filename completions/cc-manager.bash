@@ -648,7 +648,7 @@ _cc__manager() {
             return 0
             ;;
         cc__subcmd__manager__subcmd__new)
-            opts="-n -c -r -m -e -a -h --name --continue --resume --model --effort --attach --manager --config --help"
+            opts="-n -c -f -r -m -e -a -h --name --continue --fresh --resume --model --effort --attach --manager --config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

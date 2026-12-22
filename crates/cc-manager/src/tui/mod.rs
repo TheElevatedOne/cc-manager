@@ -127,6 +127,8 @@ fn usage_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
 enum Action {
     Close(String),
     TakeOver(String),
+    /// Open the session; needs the terminal, so `key` runs it.
+    Open(String),
     /// Start the sessions again that were open when the computer went down.
     Restore,
     Forget,
@@ -174,6 +176,12 @@ struct NewForm {
     effort: usize,
     name: String,
     open: bool,
+    /// The user chose how to start; else it follows the directory.
+    touched: bool,
+    /// When the directory's latest conversation was written, Unix seconds.
+    saved: Option<i64>,
+    /// The session that already runs in the directory.
+    running: Option<(String, String)>,
 }
 
 impl NewForm {
@@ -192,9 +200,30 @@ impl NewForm {
             effort: 0,
             name: String::new(),
             open: true,
+            touched: false,
+            saved: None,
+            running: None,
         };
         form.suggest();
         form
+    }
+
+    /// Look at the chosen directory: a directory with a conversation continues
+    /// it, unless a session is on it already or the user chose otherwise.
+    fn look(&mut self, sessions: &[Session]) {
+        let dir = self.directory();
+        self.saved = dir
+            .as_deref()
+            .and_then(projects::last_conversation)
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        self.running = dir
+            .as_deref()
+            .and_then(|dir| sessions::running_in(sessions, dir))
+            .map(|s| (s.key.clone(), s.name.clone()));
+        if !self.touched {
+            self.start = usize::from(self.saved.is_some() && self.running.is_none());
+        }
     }
 
     fn suggest(&mut self) {
@@ -264,7 +293,10 @@ impl NewForm {
             };
         };
         match self.field {
-            1 => step(&mut self.start, STARTS.len()),
+            1 => {
+                step(&mut self.start, STARTS.len());
+                self.touched = true;
+            }
             2 => step(&mut self.model, self.models.len()),
             3 => step(&mut self.effort, EFFORTS.len()),
             5 => self.open = !self.open,
@@ -530,8 +562,9 @@ impl App {
         self.set_sessions(list);
     }
 
-    fn run_action(&mut self, action: Action) {
+    fn run_action(&mut self, term: &mut DefaultTerminal, action: Action) {
         let key = match &action {
+            Action::Open(key) => return self.enter(term, &key.clone()),
             Action::Close(key) | Action::TakeOver(key) => key.clone(),
             Action::Restore | Action::Forget => {
                 let result = match action {
@@ -564,7 +597,7 @@ impl App {
                     format!("{} now runs here as {name}", session.name)
                 })
             }
-            Action::Restore | Action::Forget => return,
+            Action::Restore | Action::Forget | Action::Open(_) => return,
         };
         match result {
             Ok(text) => self.info(text),
@@ -600,10 +633,27 @@ impl App {
         };
         let choice = |list: &[String], i: usize| (i > 0).then(|| list[i].clone());
         let efforts: Vec<String> = EFFORTS.iter().map(|e| e.to_string()).collect();
+        let mut start = [Start::New, Start::Continue, Start::Pick][form.start].clone();
+        if start == Start::Continue {
+            // Two sessions must not write the same conversation.
+            if let Some((key, name)) = &form.running {
+                self.mode = Mode::Confirm {
+                    text: format!(
+                        "{name} already runs in this directory, on its latest conversation. Open it?"
+                    ),
+                    yes: true,
+                    action: Action::Open(key.clone()),
+                };
+                return true;
+            }
+            if form.saved.is_none() {
+                start = Start::New;
+            }
+        }
         let options = StartOptions {
             cwd,
             name: Some(form.name.clone()).filter(|n| !n.trim().is_empty()),
-            start: [Start::New, Start::Continue, Start::Pick][form.start].clone(),
+            start,
             model: choice(&form.models, form.model),
             effort: choice(&efforts, form.effort),
             extra_args: Vec::new(),
@@ -658,7 +708,11 @@ impl App {
                 self.enter_index(term, self.selected)
             }
             KeyCode::Char(c @ '1'..='9') => self.enter_index(term, c as usize - '1' as usize),
-            KeyCode::Char('n') => self.mode = Mode::New(Box::new(NewForm::new(&self.cfg))),
+            KeyCode::Char('n') => {
+                let mut form = Box::new(NewForm::new(&self.cfg));
+                form.look(&self.sessions);
+                self.mode = Mode::New(form);
+            }
             KeyCode::Char('g') => self.enter_manager(term),
             KeyCode::Char('m') => self.toggle_manager(),
             KeyCode::Char('p') => self.show_preview = !self.show_preview,
@@ -814,6 +868,7 @@ impl App {
             }
             _ => {}
         }
+        form.look(&self.sessions);
         self.mode = Mode::New(form);
     }
 
@@ -823,8 +878,8 @@ impl App {
             Mode::Normal => self.key_normal(term, key),
             Mode::Help => {}
             Mode::Confirm { text, yes, action } => match key.code {
-                KeyCode::Char('y' | 'Y' | '1') => self.run_action(action),
-                KeyCode::Enter if yes => self.run_action(action),
+                KeyCode::Char('y' | 'Y' | '1') => self.run_action(term, action),
+                KeyCode::Enter if yes => self.run_action(term, action),
                 KeyCode::Enter | KeyCode::Char('n' | 'N' | 'q' | '2') | KeyCode::Esc => {}
                 KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'k') => {
                     self.mode = Mode::Confirm {
