@@ -7,7 +7,7 @@ use cc_manager_core::{
     claude, config, keys,
     sessions::Session,
     status::{self, Phase, Tone},
-    usage::Meter,
+    usage::{Meter, Usage},
 };
 use ratatui::{
     Frame,
@@ -72,7 +72,7 @@ fn level_colour(percent: f64) -> Color {
     }
 }
 
-fn meter(label: &str, meter: Option<Meter>, bar: bool) -> Vec<Span<'static>> {
+fn meter(label: &str, meter: Option<Meter>, bar: bool, reset: bool) -> Vec<Span<'static>> {
     let Some(meter) = meter else {
         return vec![Span::styled(format!("{label} n/a"), dim())];
     };
@@ -89,7 +89,8 @@ fn meter(label: &str, meter: Option<Meter>, bar: bool) -> Vec<Span<'static>> {
         format!("{percent:.0}%"),
         Style::new().fg(colour).bold(),
     ));
-    if let Some(reset) = meter.resets_at.filter(|r| *r > cc_manager_core::now()) {
+    let resets_at = meter.resets_at.filter(|_| reset);
+    if let Some(reset) = resets_at.filter(|r| *r > cc_manager_core::now()) {
         spans.push(Span::styled(
             format!(" · resets {}", fmt::reset(reset)),
             dim(),
@@ -153,21 +154,56 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(count, dim()),
         Span::styled(needs, Style::new().fg(Color::Yellow).bold()),
     ]);
-    let mut spans = vec![Span::raw("   ")];
-    spans.extend(meter("Session", usage.five_hour, true));
-    spans.push(Span::raw("     "));
-    spans.extend(meter("Week", usage.seven_day, true));
-    for (name, m) in &usage.other {
-        spans.push(Span::raw("     "));
-        let label = name.trim_start_matches("seven_day_").replace('_', " ");
-        spans.extend(meter(&label, Some(*m), false));
-    }
     let top = Rect { height: 1, ..area };
     frame.render_widget(
         Paragraph::new(Line::styled(format!("{note} "), dim()).right_aligned()),
         top,
     );
-    frame.render_widget(Paragraph::new(vec![title, Line::from(spans)]), area);
+    let limits = usage_line(usage, area.width as usize);
+    frame.render_widget(Paragraph::new(vec![title, limits]), area);
+}
+
+/// Session, week and the limits the plan has for single models (the Fable models,
+/// for one), with as much of bars and reset times as the width has room for.
+pub(super) fn usage_line(usage: &Usage, width: usize) -> Line<'static> {
+    // Label, meter, and whether its reset time is worth saying.
+    let mut meters = vec![
+        ("Session".to_string(), usage.five_hour, true),
+        ("Week".to_string(), usage.seven_day, true),
+    ];
+    for scoped in &usage.scoped {
+        // A model's limit is counted over the window of the plan's: the time that
+        // window resets is said once.
+        let (label, whole) = match scoped.group.as_str() {
+            "session" => (format!("{} 5h", scoped.name), usage.five_hour),
+            _ => (scoped.name.clone(), usage.seven_day),
+        };
+        let own = whole.is_none_or(|whole| whole.resets_at != scoped.meter.resets_at);
+        meters.push((label, Some(scoped.meter), own));
+    }
+    // Bars of session and week, bars of the others, reset times.
+    let tiers = [
+        (true, true, true),
+        (true, false, true),
+        (false, false, true),
+        (false, false, false),
+    ];
+    let draw = |(main, others, resets): (bool, bool, bool)| {
+        let mut spans = vec![Span::raw("   ")];
+        for (i, (label, m, own)) in meters.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(if resets { "     " } else { "   " }));
+            }
+            let bar = if i < 2 { main } else { others };
+            spans.extend(meter(label, *m, bar, resets && *own));
+        }
+        Line::from(spans)
+    };
+    tiers
+        .into_iter()
+        .map(draw)
+        .find(|line| line.width() <= width)
+        .unwrap_or_else(|| draw((false, false, false)))
 }
 
 /// The columns of a row that are shown.
@@ -797,5 +833,65 @@ pub fn draw(frame: &mut Frame, app: &App) {
             let x = inner.x + 3 + Line::from(tail.as_str()).width() as u16;
             frame.set_cursor_position((x.min(inner.right().saturating_sub(1)), inner.y));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cc_manager_core::usage::Scoped;
+
+    fn text(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn the_limit_of_a_model_stands_beside_session_and_week() {
+        let later = cc_manager_core::now() + 3 * 86400;
+        let week = Meter {
+            percent: 32.0,
+            resets_at: Some(later),
+        };
+        let mut usage = Usage {
+            five_hour: Some(Meter {
+                percent: 39.0,
+                resets_at: Some(cc_manager_core::now() + 3600),
+            }),
+            seven_day: Some(week),
+            ..Usage::default()
+        };
+        // A plan without such a limit: session and week, as before.
+        let plain = text(&usage_line(&usage, 200));
+        assert!(plain.contains("Session") && plain.contains("Week") && !plain.contains("Fable"));
+        usage.scoped.push(Scoped {
+            key: "fable".into(),
+            name: "Fable".into(),
+            group: "weekly".into(),
+            meter: Meter {
+                percent: 63.0,
+                resets_at: Some(later),
+            },
+        });
+        // Wide: three bars; the week's reset time is said once.
+        let wide = text(&usage_line(&usage, 200));
+        assert!(wide.contains("Fable ██████░░░░ 63%"), "{wide}");
+        assert_eq!(wide.matches("resets").count(), 2, "{wide}");
+        // A limit with a window of its own says when that resets.
+        usage.scoped[0].meter.resets_at = Some(later + 86400);
+        assert_eq!(text(&usage_line(&usage, 200)).matches("resets").count(), 3);
+        usage.scoped[0].meter.resets_at = Some(later);
+        // Narrower: the bars go, the model's first, then the reset times.
+        let lines: Vec<String> = [100, 80, 60, 40]
+            .into_iter()
+            .map(|width| {
+                let line = usage_line(&usage, width);
+                assert!(line.width() <= width, "{width}: {}", line.width());
+                text(&line)
+            })
+            .collect();
+        assert!(lines[0].contains("Week ███") && lines[0].contains("Fable 63%"));
+        assert!(!lines[1].contains('█') && lines[1].contains("resets"));
+        assert!(!lines[2].contains("resets") && lines[2].contains("Fable 63%"));
+        assert_eq!(lines[2], lines[3]);
     }
 }

@@ -63,7 +63,7 @@ mouse = true
 refresh_ms = 1000
 # Read the usage limits from the account (OAuth, no API key).
 oauth_usage = true
-# Ask for usage only when nothing newer than this many seconds is known.
+# Ask the account again when its last answer is older than this many seconds.
 usage_refresh_secs = 300
 # Run the watcher in the background: notifications, and the list of open sessions for after a restart.
 watcher = true

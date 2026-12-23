@@ -59,7 +59,8 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 - **One model and effort**: new sessions get the model and effort set in the manager. `/model` in one session
   does not change what the next one starts with.
 - **Usage limits**: the 5-hour session and weekly percentages of the account with their reset times, in the
-  dashboard and in the bar above every open session.
+  dashboard and in the bar above every open session. When the plan has a limit of its own for some models,
+  such as the weekly limit of the Fable models, that is shown next to them.
 - **Manager session**: mark one session as the manager. It is pinned to the top, <kbd>g</kbd> opens it and
   starts it when it is not running.
 - **Recovery**: after a power cut or a restart, one key starts the sessions again that were open, each on
@@ -402,7 +403,7 @@ cc-manager rename bulwark Rust rewrite     # name its tab; without a name it get
 cc-manager move bulwark first              # left, right, first, last, or a place counted from 1
 cc-manager restart bulwark                 # start a failed session again
 cc-manager close bulwark
-cc-manager usage
+cc-manager usage                           # session, week, and the limit of the Fable models if there is one
 ```
 
 `new` continues the latest conversation of the directory when it has one. When a session already runs in
@@ -443,7 +444,7 @@ is in [data/config.example.toml](data/config.example.toml).
 | `mouse` | `true` | tmux mouse support inside sessions |
 | `refresh_ms` | `1000` | Refresh interval of the dashboard |
 | `oauth_usage` | `true` | Read the usage limits from the account |
-| `usage_refresh_secs` | `300` | Ask for usage only when nothing newer than this is known |
+| `usage_refresh_secs` | `300` | Ask the account for usage again when its last answer is older than this |
 | `watcher` | `true` | Run the watcher in the background: notifications, and the list of open sessions for after a restart |
 | `[manager] cwd` | unset | Directory of the manager session |
 | `[manager] command` | `[]` | Command that starts the manager session |
@@ -475,8 +476,9 @@ it.
 - **Model, effort and tokens** are read from the transcripts in `~/.claude/projects/`. Only what was appended
   since the last refresh is parsed.
 - **Usage limits** come from `https://api.anthropic.com/api/oauth/usage` with the token in
-  `~/.claude/.credentials.json`. The token is only read and sent to that one address. If a status line script
-  caches the limits in `~/.cache/claude-statusline/`, the newer of the two is shown.
+  `~/.claude/.credentials.json`. The token is only read and sent to that one address, once in
+  `usage_refresh_secs`. If a status line script caches session and week in `~/.cache/claude-statusline/`, the
+  newer of the two is shown for those; the limits of single models are known to the account only.
 - **Hosting** is done by tmux on the socket `cc-manager`, separate from your own tmux server and its
   configuration. The server is a daemon of its own, so it outlives the dashboard and the terminal. Claude
   runs in the first window of its tmux session, each shell in a further one.

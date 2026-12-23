@@ -356,8 +356,13 @@ fn usage_command(cfg: &Config, as_json: bool, refresh: bool, tmux: bool) -> Resu
     } else {
         println!("{}", meter_text("Session (5 h)", usage.five_hour));
         println!("{}", meter_text("Week", usage.seven_day));
-        for (name, meter) in &usage.other {
-            println!("{}", meter_text(&name.replace('_', " "), Some(*meter)));
+        for scoped in &usage.scoped {
+            let label = match scoped.group.as_str() {
+                "weekly" => format!("{} (week)", scoped.name),
+                "session" => format!("{} (5 h)", scoped.name),
+                _ => scoped.name.clone(),
+            };
+            println!("{}", meter_text(&label, Some(scoped.meter)));
         }
         if usage.read_at > 0 {
             println!("Read {} from {}", fmt::since(usage.read_at), usage.source);
@@ -441,13 +446,16 @@ fn status_line(
 /// The usage of the account as the bar shows it.
 fn usage_meters(cfg: &Config) -> String {
     let usage = usage::current(cfg, false);
-    let meters: Vec<String> = [
+    let mut meters = vec![
         tmux_meter("session", usage.five_hour),
         tmux_meter("week", usage.seven_day),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    ];
+    // The limits of single models, when the plan has them: `fable 63%`.
+    for scoped in &usage.scoped {
+        let label = scoped.name.to_lowercase().replace('#', "");
+        meters.push(tmux_meter(&label, Some(scoped.meter)));
+    }
+    let meters: Vec<String> = meters.into_iter().flatten().collect();
     meters.join("#[dim] · #[default]")
 }
 
