@@ -161,6 +161,8 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand hook" -s h -l help
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l socket -d 'Socket of the tmux server the bar belongs to' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l current -r
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l width -d 'Width of the terminal; the tabs are fitted to it' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l drag -d 'While a tab is dragged in the bar: its number, and the number of the tab it is over' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l drop -r
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand status-line" -s h -l help -d 'Print help'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand completions" -l config -d 'Configuration file' -r -F

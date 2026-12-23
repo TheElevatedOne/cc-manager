@@ -257,7 +257,7 @@ impl Tmux {
         // bar is what the manager put into `@cc-bar` when it opened the session, so
         // the tabs are there in the first frame. In a condition `,` and `}` end a part.
         let job = format!(
-            "#({} status-line --socket '#{{socket_path}}' --current '#{{session_name}}' --width '#{{client_width}}')",
+            "#({} status-line --socket '#{{socket_path}}' --current '#{{session_name}}' --width '#{{client_width}}' --drag '#{{@cc-drag}}' --drop '#{{@cc-drop}}')",
             exe.replace('#', "##").replace(',', "#,").replace('}', "#}")
         );
         let left = format!("#{{?#{{!=:{job},}},{job},#{{@cc-bar}}}}");
@@ -399,8 +399,10 @@ set -g status-format[0] {bar}
 # click on a window of the line below goes to it. A tab dropped on another tab
 # takes its place. A right click asks for the name of a tab.
 bind -n MouseDown1Status set -sF @cc-drag \"#{{mouse_status_range}}\"
-bind -n MouseUp1Status if -F \"#{{==:#{{mouse_status_range}},window}}\" {{ select-window -t = }} {{ if -F \"#{{==:#{{mouse_status_range}},dashboard}}\" {{ detach-client }} {{ if -F \"#{{mouse_status_range}}\" {{ set -sF @cc-manager-request \"open:#{{mouse_status_range}}\" ; detach-client }} }} }}
-bind -n MouseDragEnd1Status if -F \"#{{&&:#{{m/r:^[0-9]+$,#{{mouse_status_range}}}},#{{m/r:^[0-9]+$,#{{@cc-drag}}}}}}\" {{ run-shell {drag} ; refresh-client -S }}
+# While a tab is dragged, the bar marks it and the tab whose place it would take.
+bind -n MouseDrag1Status if -F \"#{{!=:#{{mouse_status_range}},#{{@cc-drop}}}}\" {{ set -sF @cc-drop \"#{{mouse_status_range}}\" ; refresh-client -S }}
+bind -n MouseUp1Status set -su @cc-drag \\; set -su @cc-drop \\; if -F \"#{{==:#{{mouse_status_range}},window}}\" {{ select-window -t = }} {{ if -F \"#{{==:#{{mouse_status_range}},dashboard}}\" {{ detach-client }} {{ if -F \"#{{mouse_status_range}}\" {{ set -sF @cc-manager-request \"open:#{{mouse_status_range}}\" ; detach-client }} }} }}
+bind -n MouseDragEnd1Status if -F \"#{{&&:#{{m/r:^[0-9]+$,#{{mouse_status_range}}}},#{{m/r:^[0-9]+$,#{{@cc-drag}}}}}}\" {{ run-shell {drag} }} \\; set -su @cc-drag \\; set -su @cc-drop \\; refresh-client -S
 bind -n MouseDown3Status if -F \"#{{m/r:^[0-9]+$,#{{mouse_status_range}}}}\" {{ set -sF @cc-manager-request \"rename:#{{mouse_status_range}}\" ; detach-client }}
 unbind -n WheelUpStatus
 unbind -n WheelDownStatus

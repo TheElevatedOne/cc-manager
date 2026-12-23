@@ -516,6 +516,7 @@ pub fn open(cfg: &Config, exe: &Path, key: &str, own_screen: bool) -> Result<(Le
                 &|s| s.key == key,
                 &crate::usage::known(),
                 Some(size.ws_col as usize),
+                None,
             )
         });
         let mut attach = tmux.attach_command(name, hint.as_deref(), bar.as_deref());

@@ -325,6 +325,8 @@ _arguments "${_arguments_options[@]}" : \
 '--socket=[Socket of the tmux server the bar belongs to]:SOCKET:_files' \
 '--current=[]:CURRENT:_default' \
 '--width=[Width of the terminal; the tabs are fitted to it]:WIDTH:_default' \
+'--drag=[While a tab is dragged in the bar\: its number, and the number of the tab it is over]:DRAG:_default' \
+'--drop=[]:DROP:_default' \
 '--config=[Configuration file]:FILE:_files' \
 '-h[Print help]' \
 '--help[Print help]' \

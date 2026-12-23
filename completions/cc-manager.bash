@@ -1418,7 +1418,7 @@ _cc__manager() {
             return 0
             ;;
         cc__subcmd__manager__subcmd__status__subcmd__line)
-            opts="-h --socket --current --width --config --help"
+            opts="-h --socket --current --width --drag --drop --config --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1433,6 +1433,14 @@ _cc__manager() {
                     return 0
                     ;;
                 --width)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --drag)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --drop)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;

@@ -22,6 +22,19 @@ pub struct Tab {
     pub glyph_width: usize,
     pub current: bool,
     pub needs_you: bool,
+    /// While a tab is dragged: this is the one, or the one whose place it takes.
+    pub drag: Drag,
+}
+
+/// The part a tab has in a drag that is going on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Drag {
+    #[default]
+    No,
+    /// The tab that is being moved.
+    Moving,
+    /// Where it lands when it is let go here.
+    Target,
 }
 
 /// The name at the left end; a click on it is the dashboard.
@@ -58,7 +71,16 @@ fn tab_width(tab: &Tab, cap: usize) -> usize {
 fn draw(tab: &Tab, number: usize, cap: usize, accent: &str) -> String {
     let name = clip(&tab.name, cap).replace('#', "");
     let glyph = &tab.glyph;
-    let body = if tab.current {
+    let body = if tab.drag == Drag::Moving {
+        // Lifted out of the row: it shows in the manager's colour until it is let go.
+        format!(
+            "#[fg={accent} bold]⇄ #[default]{glyph}#[default fg={accent} reverse bold] {name} #[default]"
+        )
+    } else if tab.drag == Drag::Target {
+        format!(
+            "#[fg={accent} bold]▶ #[default]{glyph}#[default underscore bold] {name}#[default] "
+        )
+    } else if tab.current {
         format!("#[fg={accent} bold]❯ #[default]{glyph}#[default bold] {name}#[default] ")
     } else if tab.needs_you {
         // It waits for the user: the tab stands out among the others.
@@ -187,6 +209,7 @@ pub fn render(
     current: &dyn Fn(&Session) -> bool,
     usage: &Usage,
     width: Option<usize>,
+    drag: Option<(usize, usize)>,
 ) -> String {
     let accent = cfg.tmux_accent();
     let tabs: Vec<Tab> = sessions
@@ -212,9 +235,19 @@ pub fn render(
                 glyph_width: if plan { 3 } else { 1 },
                 current: current(session),
                 needs_you: phase.needs_you(),
+                drag: Drag::No,
             }
         })
         .collect();
+    let mut tabs = tabs;
+    // A tab is dragged over another one: both are marked, by their numbers.
+    if let Some((from, to)) = drag.filter(|(from, to)| from != to)
+        && from.max(to) <= tabs.len()
+        && from.min(to) >= 1
+    {
+        tabs[from - 1].drag = Drag::Moving;
+        tabs[to - 1].drag = Drag::Target;
+    }
     let usage = match width {
         Some(_) => usage_text(usage),
         None => String::new(),
@@ -298,6 +331,7 @@ mod tests {
                 glyph_width: 1,
                 current: i == current,
                 needs_you: false,
+                drag: Drag::No,
             })
             .collect()
     }

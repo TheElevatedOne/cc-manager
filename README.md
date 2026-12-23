@@ -242,7 +242,8 @@ return.
 Tabs keep the order you give them, in the dashboard and in the bar: the manager first, then your order. A
 new session is added at the end. Move a tab with <kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> in the
 dashboard, with <kbd>Shift</kbd>+<kbd>F3</kbd> / <kbd>F4</kbd> inside a session, by dragging it in the bar, or
-with `cc-manager move`.
+with `cc-manager move`. While you drag, the bar marks the tab you hold with `⇄` and the tab whose place it
+takes when you let go with `▶`.
 
 <kbd>r</kbd> names a session; inside a session <kbd>F6</kbd> or a right click on the tab does the same. The
 name is the session's real name: CC Manager types `/rename` into the session, so Claude Code has it too, in

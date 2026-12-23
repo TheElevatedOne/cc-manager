@@ -239,6 +239,11 @@ enum Cmd {
         /// Width of the terminal; the tabs are fitted to it
         #[arg(long)]
         width: Option<usize>,
+        /// While a tab is dragged in the bar: its number, and the number of the tab it is over
+        #[arg(long, default_value = "")]
+        drag: String,
+        #[arg(long, default_value = "")]
+        drop: String,
     },
     /// Print a shell completion script
     Completions { shell: clap_complete::Shell },
@@ -527,6 +532,7 @@ fn status_line(
     socket: Option<&std::path::Path>,
     current: &str,
     width: Option<usize>,
+    drag: Option<(usize, usize)>,
 ) {
     let own = Tmux::managed(cfg).socket_path();
     let real = |p: &std::path::Path| p.canonicalize().unwrap_or(p.to_path_buf());
@@ -554,7 +560,10 @@ fn status_line(
     };
     let ring: Vec<&Session> = list.iter().collect();
     // One line, and at once: tmux draws it as soon as it is there.
-    println!("{}", bar::render(cfg, &ring, &here, &usage::known(), width));
+    println!(
+        "{}",
+        bar::render(cfg, &ring, &here, &usage::known(), width, drag)
+    );
     let _ = std::io::stdout().flush();
     // The account is asked for the usage after the bar is out, so that the bar never
     // waits for an answer; the next one has the new figures.
@@ -904,8 +913,18 @@ fn run(cli: Cli) -> Result<()> {
             socket,
             current,
             width,
+            drag,
+            drop,
         } => {
-            status_line(&cfg, socket.as_deref(), &current, width.filter(|w| *w > 0));
+            // A drag that is over the name of the manager or outside the tabs has no number.
+            let dragged = drag.parse().ok().zip(drop.parse().ok());
+            status_line(
+                &cfg,
+                socket.as_deref(),
+                &current,
+                width.filter(|w| *w > 0),
+                dragged,
+            );
             Ok(())
         }
         Cmd::Completions { shell } => {
