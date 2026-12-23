@@ -7,7 +7,7 @@ there. This folder holds the Linux program and a launcher for Windows.
 
 You need
   - WSL with a Linux distribution  (wsl --install)
-  - in WSL: tmux 3.2 or newer, and Claude Code
+  - in WSL: tmux 3.4 or newer, and Claude Code
 
 Install
   Right-click install.ps1 and choose "Run with PowerShell", or run:

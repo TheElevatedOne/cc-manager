@@ -61,6 +61,7 @@ pub fn process_env(pid: u32) -> Option<Vec<String>> {
     process(pid).map(|(_, env)| env)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn words(raw: &[u8]) -> Vec<String> {
     raw.split(|byte| *byte == 0)
         .filter(|word| !word.is_empty())

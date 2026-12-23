@@ -103,19 +103,32 @@ jobs:
         run: brew install tmux
 
       # Homebrew has no ready-made tmux for Intel any more and would build it with all it
-      # needs, cmake included, for half an hour: tmux alone is built in a minute.
-      - name: Build tmux
+      # needs, cmake and openssl included, for half an hour: libevent and tmux alone are
+      # built in two minutes, and kept for the next run.
+      - uses: actions/cache@v4
         if: matrix.arch == 'x86_64'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        id: tmux
+        with:
+          path: ~/tmux
+          key: tmux-3.8a-libevent-2.1.12-${{ matrix.runner }}
+
+      - name: Build tmux
+        if: matrix.arch == 'x86_64' && steps.tmux.outputs.cache-hit != 'true'
         run: |
-          brew install libevent
-          curl -fsSL https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz | tar xz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/tmux-3.8a"
-          ./configure --disable-utf8proc --prefix="$HOME/tmux" >/dev/null
-          make -j4 install >/dev/null
-          echo "$HOME/tmux/bin" >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz | tar xz
+          curl -fsSL https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz | tar xz
+          (cd libevent-2.1.12-stable \
+            && ./configure --prefix="$HOME/tmux" --disable-openssl --disable-shared --disable-samples --disable-libevent-regress >/dev/null \
+            && make -j4 install >/dev/null)
+          (cd tmux-3.8a \
+            && ./configure --prefix="$HOME/tmux" --disable-utf8proc CFLAGS="-I$HOME/tmux/include" LDFLAGS="-L$HOME/tmux/lib" \
+                 LIBEVENT_CORE_CFLAGS="-I$HOME/tmux/include" LIBEVENT_CORE_LIBS="-L$HOME/tmux/lib -levent_core" >/dev/null \
+            && make -j4 install >/dev/null)
+
+      - name: Use that tmux
+        if: matrix.arch == 'x86_64'
+        run: echo "$HOME/tmux/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust
         run: |
@@ -231,6 +244,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File "$folder\install.ps1"
           if ($LASTEXITCODE -ne 2) { throw "install.ps1 ended with $LASTEXITCODE" }
           Get-Content "$env:LOCALAPPDATA\Programs\cc-manager\cc-manager.cmd"
+          exit 0
 
       - name: Sessions through the launcher
         shell: powershell
@@ -251,6 +265,7 @@ jobs:
           if ($list -notmatch "Two words.*managed:from-windows") { throw "the name did not arrive" }
           ccm close from-windows
           if ((ccm list | Out-String) -match "from-windows") { throw "the session is still there" }
+          exit 0
 
       - name: Uninstall
         shell: powershell

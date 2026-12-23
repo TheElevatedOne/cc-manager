@@ -2,8 +2,8 @@
 
 ![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356) [![AUR Version](https://img.shields.io/aur/version/cc-manager-bin?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/cc-manager-bin) [![AUR Version](https://img.shields.io/aur/version/cc-manager-git?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/cc-manager-git)
 
-Claude Code Manager (`cc-manager`) is a terminal dashboard for Linux that runs all your Claude Code sessions in
-one terminal instead of one tab per project. You see every session with its status, model, effort and tokens,
+Claude Code Manager (`cc-manager`) is a terminal dashboard for Linux, macOS and Windows (through WSL) that runs
+all your Claude Code sessions in one terminal instead of one tab per project. You see every session with its status, model, effort and tokens,
 open one, leave it again, start new ones and close the finished ones. It uses the Claude Code you are already
 logged in to: no API key, nothing billed per token.
 
@@ -72,11 +72,22 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 
 ## Requirements
 
-- Linux (process information is read from `/proc`)
+- Linux, macOS, or Windows with [WSL](https://learn.microsoft.com/windows/wsl/install)
 - [Claude Code](https://code.claude.com) 2.1 or newer, logged in
 - tmux 3.4 or newer
-- `notify-send` (libnotify) and a notification daemon, for desktop notifications (optional)
+- Linux: `notify-send` (libnotify) and a notification daemon, for desktop notifications (optional)
 - Rust 1.88 or newer, to build
+
+The sessions live in tmux on every system. What differs:
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Runs | natively | natively (Apple Silicon and Intel) | in WSL, started from Windows by a launcher |
+| Start at login | systemd user service | launchd agent | systemd user service, when WSL has systemd on |
+| Notifications | `notify-send` | Notification Centre, through `osascript` | the `[notify] command` only |
+| Account token for the usage limits | `~/.claude/.credentials.json` | the Keychain | `~/.claude/.credentials.json` in WSL |
+
+Configuration and state are in `~/.config/cc-manager` and `~/.local/state/cc-manager` on all of them.
 
 ## Installation
 
@@ -93,8 +104,8 @@ yay -S cc-manager-bin
 
 ### Release tarball
 
-The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x86_64 tarball laid out like
-`/usr`, built on Arch Linux:
+The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x86_64 Linux tarball laid out
+like `/usr`, built on Arch Linux:
 
 ```sh
 tar xf cc-manager-0.1.3-linux-x86_64.tar.gz
@@ -112,6 +123,44 @@ sudo make install            # to /usr/local; PREFIX=/usr DESTDIR=... are honour
 
 `make install` puts the binary in `bin`, the bash, zsh and fish completions in their `share` directories and
 the example configuration files in `share/doc/cc-manager`. `make test` runs the tests; one of them needs tmux.
+`tests/roundtrip.sh` drives the command line through whole sessions with `cat` in place of Claude Code.
+
+### macOS
+
+```sh
+brew install tmux rust
+git clone https://github.com/TheElevatedOne/cc-manager
+cd cc-manager
+make
+sudo make install            # to /usr/local
+```
+
+Releases newer than 0.2.0 also have `cc-manager-<version>-macos-arm64.tar.gz` and `-macos-x86_64.tar.gz`,
+laid out like the Linux tarball. A downloaded binary is not signed: take the quarantine mark off before the
+first start with `xattr -d com.apple.quarantine bin/cc-manager`.
+
+### Windows (WSL)
+
+Windows has no tmux, so CC Manager runs in WSL, beside Claude Code, and manages the sessions there. Claude
+Code and tmux must be installed in WSL (`sudo apt install tmux`).
+
+Inside WSL it is an ordinary Linux program: build it as under [Building](#building), or use the Linux
+tarball, and run `cc-manager` in a WSL terminal.
+
+To start it from Windows Terminal, PowerShell or cmd as well, releases newer than 0.2.0 have
+`cc-manager-<version>-windows-wsl-x86_64.zip`: the program, built statically so that it runs in every
+distribution, a launcher and an install script. Unpack it and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+The script copies the program to `~/.local/bin/cc-manager` in your default distribution (`-Distribution
+<name>` picks another) and puts `cc-manager.cmd` in `%LOCALAPPDATA%\Programs\cc-manager`, which it adds to
+your `PATH`. Open a new terminal and run `cc-manager`. `install.ps1 -Uninstall` removes both.
+
+The launcher starts the program in a login shell (`bash -lc`). When Claude Code is not found that way, set
+`claude_bin` in `~/.config/cc-manager/config.toml` to its full path.
 
 ## Usage
 
@@ -282,7 +331,9 @@ A watcher in the background follows the sessions and tells you when one of them
 - has failed: its program exited with an error,
 - has ended while it worked or waited.
 
-Notifications are sent with `notify-send`, one per session: a newer one replaces the older. The session you
+Notifications are sent with `notify-send`, one per session: a newer one replaces the older. On macOS they go
+to the Notification Centre through `osascript`, which shows them under the name Script Editor and does not
+replace older ones. The session you
 are looking at in the terminal in use does not tell you that it needs you or has finished, and <kbd>M</kbd>
 in the dashboard turns the notifications of one session off.
 
@@ -392,6 +443,11 @@ and nothing else; the other sessions go on.
   of the shell the service was turned on from, and the sessions the manager starts have that `PATH` too.
   Turn the service on again after a change to it.
 - `cc-manager manager service off` stops and removes it.
+
+On macOS the service is a launchd agent, `~/Library/LaunchAgents/io.github.theelevatedone.cc-manager.plist`,
+with the same commands and the same behaviour: it starts when you log in, brings the session back after 15
+seconds, and taking it away closes the manager session and nothing else. It cannot start before you log in.
+Under WSL the service needs systemd (`systemd=true` under `[boot]` in `/etc/wsl.conf`).
 
 ### After a power cut or a restart
 
@@ -562,6 +618,9 @@ it.
 - A session whose program exits with an error stays in the list as `failed`, with its last output in the
   preview, until you start it again with <kbd>Enter</kbd> or close it with <kbd>x</kbd>.
 - Desktop notifications need `notify-send` and a running notification daemon.
+- On Windows only the sessions in WSL are managed, not Claude Code started in PowerShell or cmd.
+- The macOS and Windows packages are built and tested on GitHub's runners, with a stand-in for Claude Code.
+  They have not been used on a real Mac or Windows desktop yet: please report what does not work.
 
 ## License
 
