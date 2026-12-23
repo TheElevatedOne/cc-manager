@@ -7,7 +7,7 @@ one terminal instead of one tab per project. You see every session with its stat
 open one, leave it again, start new ones and close the finished ones. It uses the Claude Code you are already
 logged in to: no API key, nothing billed per token.
 
-![The dashboard: usage limits on top, the list of sessions with status, model, effort and tokens, and a live preview of the selected session](docs/screenshot.png)
+![The dashboard: the usage limits of the account on top, the sessions with their state, permission mode, model, effort and tokens, and a live preview of the selected session](docs/dashboard.png)
 
 The dashboard is drawn the way Claude Code draws itself: no boxes, thin rules, dim hints, a `❯` pointer and
 Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Code's own.
@@ -191,6 +191,8 @@ one with the arrows and <kbd>Enter</kbd> or press its number; <kbd>Esc</kbd> lea
 purpose: the manager session cannot approve something for you.
 
 ### Inside a session
+
+![A session that is open: the bar with a tab for every session and the usage limits, a rule with the keys, and Claude Code below](docs/session.png)
 
 Every key is pressed on its own, like <kbd>Ctrl</kbd>+<kbd>Q</kbd>. The rule under the bar lists them.
 
