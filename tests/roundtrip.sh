@@ -14,7 +14,7 @@ socket=${2:-ccm-roundtrip}
 case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
 # The real path: on macOS the temporary directory is reached through a link.
 dir=$(cd "$(mktemp -d)" && pwd -P)
-trap 'tmux -L "$socket" kill-server 2>/dev/null; rm -rf "$dir"' EXIT
+trap 'tmux -L "$socket" kill-server 2>/dev/null || true; rm -rf "$dir"' EXIT
 export XDG_STATE_HOME="$dir/state"
 export XDG_CACHE_HOME="$dir/cache"
 export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$dir/claude}"

@@ -17,7 +17,7 @@ export CLAUDE_CONFIG_DIR="$dir/claude"
 unset TMUX TMUX_PANE
 printf 'claude_bin = "sh"\ndefault_args = ["-c", "cat"]\nsocket_name = "%s"\noauth_usage = false\nwatcher = false\n' "$socket" > "$dir/config.toml"
 ccm() { "$bin" --config "$dir/config.toml" "$@"; }
-trap 'ccm manager service off >/dev/null 2>&1; tmux -L "$socket" kill-server 2>/dev/null; rm -rf "$dir"' EXIT
+trap 'ccm manager service off >/dev/null 2>&1 || true; tmux -L "$socket" kill-server 2>/dev/null || true; rm -rf "$dir"' EXIT
 
 # Wait until the list of sessions has, or has not, the manager session.
 manager() {

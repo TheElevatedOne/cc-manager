@@ -1,8 +1,10 @@
 # Builds cc-manager on Arch Linux and on macOS (Apple Silicon and Intel), lints it, runs the
 # tests (one of them against a real tmux) and drives the command line through whole sessions
 # (tests/roundtrip.sh); on macOS the manager service is tried as a launchd agent too.
-# Pushing a tag such as 0.1.0 also publishes a GitHub release with the x86_64 tarball, which the
-# cc-manager-bin AUR package downloads. The release notes are the tag's section in CHANGELOG.md.
+# For Windows it builds the static Linux program that runs in WSL, packs it with a launcher and
+# an install script, and tries those on Windows with WSL.
+# Pushing a tag such as 0.1.0 also publishes a GitHub release with all of these; the Linux x86_64
+# tarball is what the cc-manager-bin AUR package downloads. The release notes are the tag's section in CHANGELOG.md.
 name: Build
 
 on:
@@ -86,6 +88,7 @@ jobs:
   macos:
     name: Build (macOS ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -95,9 +98,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install tmux
+        if: matrix.arch == 'arm64'
+        run: brew install tmux
+
+      # Homebrew has no ready-made tmux for Intel any more and would build it with all it
+      # needs, cmake included, for half an hour: tmux alone is built in a minute.
+      - name: Build tmux
+        if: matrix.arch == 'x86_64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
-          brew install tmux
+          brew install libevent
+          curl -fsSL https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz | tar xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/tmux-3.8a"
+          ./configure --disable-utf8proc --prefix="$HOME/tmux" >/dev/null
+          make -j4 install >/dev/null
+          echo "$HOME/tmux/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust
+        run: |
           rustup toolchain install stable --profile minimal --component clippy --no-self-update
           rustup default stable
 
@@ -141,9 +162,106 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Windows has no tmux: there CC Manager is the Linux program in WSL, built statically so
+  # that it runs in every distribution, with a launcher and an install script.
+  wsl:
+    name: Build (Windows, for WSL)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools tmux zip
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl --no-self-update
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-musl-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/cc-manager | tee /dev/stderr | grep -q "static"
+
+      - name: Command line round trip
+        run: tests/roundtrip.sh target/x86_64-unknown-linux-musl/release/cc-manager ci
+
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          packaging/make-windows-zip.sh "$version"
+          unzip -l dist/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cc-manager-windows-wsl
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Test (Windows, through WSL)
+    needs: wsl
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cc-manager-windows-wsl
+          path: dist
+
+      - uses: Vampire/setup-wsl@v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          additional-packages: tmux
+
+      - name: Install
+        shell: powershell
+        run: |
+          Expand-Archive (Get-Item dist\*.zip).FullName -DestinationPath pkg
+          $folder = (Get-ChildItem pkg -Directory)[0].FullName
+          # Claude Code is not there, which the script says with status 2.
+          powershell -ExecutionPolicy Bypass -File "$folder\install.ps1"
+          if ($LASTEXITCODE -ne 2) { throw "install.ps1 ended with $LASTEXITCODE" }
+          Get-Content "$env:LOCALAPPDATA\Programs\cc-manager\cc-manager.cmd"
+
+      - name: Sessions through the launcher
+        shell: powershell
+        run: |
+          $env:Path = "$env:LOCALAPPDATA\Programs\cc-manager;$env:Path"
+          $config = (wsl.exe -e wslpath -a ("$PWD\tests\windows-config.toml" -replace "\\", "/") | Out-String).Trim()
+          function ccm { cc-manager --config $config @args; if ($LASTEXITCODE -ne 0) { throw "cc-manager $args ended with $LASTEXITCODE" } }
+          ccm --version
+          ccm list
+          ccm new /tmp --name "from windows"
+          ccm send from-windows "hello from windows"
+          Start-Sleep -Seconds 2
+          $seen = ccm peek from-windows | Out-String
+          if ($seen -notmatch "hello from windows") { throw "the text did not arrive: $seen" }
+          ccm rename from-windows Two words
+          $list = ccm list | Out-String
+          $list
+          if ($list -notmatch "Two words.*managed:from-windows") { throw "the name did not arrive" }
+          ccm close from-windows
+          if ((ccm list | Out-String) -match "from-windows") { throw "the session is still there" }
+
+      - name: Uninstall
+        shell: powershell
+        run: |
+          $folder = (Get-ChildItem pkg -Directory)[0].FullName
+          powershell -ExecutionPolicy Bypass -File "$folder\install.ps1" -Uninstall
+          if (Test-Path "$env:LOCALAPPDATA\Programs\cc-manager") { throw "the launcher is still there" }
+
   release:
     name: Publish release
-    needs: build
+    needs: [build, macos, wsl, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
@@ -151,10 +269,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Linux tarball, the two of macOS and the zip for Windows.
       - uses: actions/download-artifact@v4
         with:
-          name: cc-manager-linux-x86_64
+          pattern: cc-manager-*
           path: dist
+          merge-multiple: true
 
       - name: Release notes
         run: |

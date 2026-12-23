@@ -1,0 +1,6 @@
+# The configuration of the launcher test on Windows (CI): `cat` stands in for Claude Code.
+claude_bin = "sh"
+default_args = ["-c", "cat"]
+socket_name = "ci"
+oauth_usage = false
+watcher = false

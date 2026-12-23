@@ -1,0 +1,3 @@
+# Windows reads these with its own line ends.
+*.cmd text eol=crlf
+data/windows/README.txt text eol=crlf

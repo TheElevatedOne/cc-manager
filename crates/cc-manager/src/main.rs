@@ -950,7 +950,15 @@ fn main() -> ExitCode {
                 | Cmd::Peek { .. }
                 | Cmd::Usage { .. }
                 | Cmd::Guide
-                | Cmd::Manager { action: None, .. }
+                | Cmd::Manager {
+                    action: None
+                        | Some(
+                            ManagerCmd::Setup { .. }
+                                | ManagerCmd::Start
+                                | ManagerCmd::Service { .. }
+                        ),
+                    ..
+                }
         )
     ) {
         cc_manager_core::quiet_pipe();
