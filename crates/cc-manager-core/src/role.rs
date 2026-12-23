@@ -47,6 +47,70 @@ Rules:
 - Close only the session you were asked to close.
 ";
 
+/// The skill the manager session gets: the same commands, loaded when the user asks for a session.
+pub const SKILL_NAME: &str = "cc-sessions";
+/// Marks a skill file as written by CC Manager, so that it is only ever that one it replaces or removes.
+const SKILL_MARK: &str =
+    "<!-- Written by cc-manager for its manager session; it replaces this file. -->";
+
+/// The text of the skill file.
+pub fn skill() -> String {
+    let commands = GUIDE
+        .split_once("\n\n")
+        .map_or(GUIDE, |(_, rest)| rest)
+        .trim_end();
+    format!(
+        "---\nname: {SKILL_NAME}\ndescription: Start, list, check or close Claude Code sessions in CC Manager (cc-manager). \
+         Use when the user asks to open or resume a project (\"open X\", \"start a session in X\"), to close one \
+         (\"I'm done with X\"), which sessions are running or what one of them is doing, or to send a prompt to one.\n\
+         ---\n{SKILL_MARK}\n\n# Sessions in CC Manager\n\n\
+         CC Manager hosts this computer's Claude Code sessions. Run them with `cc-manager`, and only with it:\n\n{commands}\n"
+    )
+}
+
+fn skill_file(dir: &Path) -> PathBuf {
+    dir.join(".claude/skills").join(SKILL_NAME).join("SKILL.md")
+}
+
+/// Puts the skill into the manager's directory. A skill of that name that the user has for all
+/// sessions wins over one in a directory, so then there is nothing to add; and a file here that
+/// is not ours is left as it is.
+fn add_skill(dir: &Path) -> Result<()> {
+    let file = skill_file(dir);
+    let own = crate::claude::claude_dir()
+        .join("skills")
+        .join(SKILL_NAME)
+        .exists();
+    let ours = |text: &str| text.contains(SKILL_MARK);
+    match fs::read_to_string(&file) {
+        Ok(text) if !ours(&text) => Ok(()),
+        Ok(_) if own => remove_skill(dir),
+        Ok(text) if text == skill() => Ok(()),
+        _ if own => Ok(()),
+        _ => {
+            if let Some(parent) = file.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            Ok(fs::write(&file, skill())?)
+        }
+    }
+}
+
+/// Takes the skill out again, when it is the one written here.
+fn remove_skill(dir: &Path) -> Result<()> {
+    let file = skill_file(dir);
+    if fs::read_to_string(&file).is_ok_and(|text| text.contains(SKILL_MARK)) {
+        fs::remove_file(&file)?;
+        // The directories made for it, as far as they are empty.
+        for made in file.ancestors().skip(1).take(2) {
+            if fs::remove_dir(made).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What the manager is told when it tries to start a session some other way.
 pub const REFUSAL: &str = "CC Manager: this is the manager session. Start sessions with \
 `cc-manager new <project>` only, not in a terminal or a tmux of your own. `cc-manager guide` lists the commands.";
@@ -317,11 +381,16 @@ fn edit(dir: &Path, change: impl Fn(&mut Value)) -> Result<()> {
 /// Gives the session that runs in `dir` the manager's rights.
 pub fn grant(cfg: &Config, exe: &Path, dir: &Path) -> Result<()> {
     let program = program(exe);
-    edit(dir, |settings| add(settings, &program, cfg.manager.strict))
+    edit(dir, |settings| add(settings, &program, cfg.manager.strict))?;
+    match cfg.manager.skill {
+        true => add_skill(dir),
+        false => remove_skill(dir),
+    }
 }
 
 /// Takes the manager's rights away from `dir`.
 pub fn revoke(dir: &Path) -> Result<()> {
+    remove_skill(dir)?;
     if !settings_file(dir).exists() {
         return Ok(());
     }

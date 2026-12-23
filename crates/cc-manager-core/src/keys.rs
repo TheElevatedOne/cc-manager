@@ -28,6 +28,7 @@ pub enum Act {
     Mute,
     Defaults,
     OpenManager,
+    SetupManager,
     MakeManager,
     TakeOver,
     Restore,
@@ -135,7 +136,13 @@ pub const DASHBOARD: &[Binding] = &[
         Act::OpenManager,
         "open_manager",
         "g",
-        "open the manager session, starting it if needed",
+        "open the manager session, starting it if needed; creates it when there is none",
+    ),
+    bind(
+        Act::SetupManager,
+        "setup_manager",
+        "G",
+        "create the manager session, or change its name, mode, Remote Control and service",
     ),
     bind(
         Act::MakeManager,

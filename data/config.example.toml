@@ -80,6 +80,17 @@ env = {}
 grant = true
 # Refuse the manager's commands that start a Claude session in a terminal or a tmux of its own.
 strict = true
+# Its name: of the tab, of the session in Claude Code, and in Remote Control.
+# name = "Manager"
+# The permission mode it starts in: "bypass", "auto", "accept-edits", "plan" or "manual".
+# Unset: the one Claude Code is set to.
+# permission_mode = "auto"
+# Start it with Remote Control on, to reach it from the Claude apps.
+remote_control = true
+# Put the skill `cc-sessions` into its directory, unless you have a skill of that name yourself.
+skill = true
+# `g` in the dashboard and `cc-manager manager setup` create a manager and remember these four for it;
+# what they remember wins over this file.
 
 [notify]
 # Send notifications at all.

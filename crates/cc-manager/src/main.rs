@@ -9,7 +9,7 @@ use cc_manager_core::{
     config::{self, Config, Place, State},
     keys, notify,
     ops::{self, Start, StartOptions},
-    projects, recovery, role,
+    projects, recovery, role, service,
     sessions::{self, Session, StatsCache},
     status::{Mode, Phase},
     tmux::Tmux,
@@ -28,6 +28,51 @@ struct Cli {
     config: Option<std::path::PathBuf>,
     #[command(subcommand)]
     command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum ManagerCmd {
+    /// Create the manager session, or change how it starts
+    Setup {
+        /// Its name: of the tab, in Claude Code and in Remote Control
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Its directory; it is made when it is not there
+        #[arg(short, long, value_hint = clap::ValueHint::DirPath)]
+        dir: Option<std::path::PathBuf>,
+        /// Its permission mode; `default` is the one Claude Code is set to
+        #[arg(short, long, value_parser = ["default", "manual", "accept-edits", "plan", "auto", "bypass"])]
+        mode: Option<String>,
+        /// Start it with Remote Control (the default) or without
+        #[arg(long, value_name = "ON", num_args = 0..=1, default_missing_value = "true")]
+        remote_control: Option<bool>,
+        /// Start it at login with a systemd user service
+        #[arg(long)]
+        service: bool,
+        /// Do not start it now
+        #[arg(long, conflicts_with = "service")]
+        no_start: bool,
+    },
+    /// Start the manager session when it is not running
+    Start,
+    /// Close the manager session
+    Stop,
+    /// Start the manager session and stay until it ends: what the service runs
+    Run,
+    /// The systemd user service that starts the manager session at login
+    Service {
+        #[arg(value_enum, default_value = "status")]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum ServiceAction {
+    /// Install it, start it now and at every login
+    On,
+    /// Stop it, which closes the manager session, and remove it
+    Off,
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -146,8 +191,12 @@ enum Cmd {
         #[arg(short, long, default_value_t = 40)]
         lines: usize,
     },
-    /// Show the manager session, or make a session the manager
+    /// Show the manager session, make a session the manager, or set one up
+    #[command(args_conflicts_with_subcommands = true)]
     Manager {
+        #[command(subcommand)]
+        action: Option<ManagerCmd>,
+        /// The session to make the manager
         session: Option<String>,
         /// No session is the manager
         #[arg(long, conflicts_with = "session")]
@@ -309,6 +358,117 @@ fn pick<'a>(
     match socket {
         Some(socket) => sessions::find_in_tmux(list, cfg, socket, session),
         None => sessions::find(list, session),
+    }
+}
+
+/// How the manager session is set up, and its service.
+fn print_setup(cfg: &Config, setup: &config::ManagerSetup) {
+    let on_off = |on: bool| if on { "on" } else { "off" };
+    println!("directory\t{}", setup.dir.display());
+    println!("name\t{}", setup.name.as_deref().unwrap_or("-"));
+    println!(
+        "mode\t{}",
+        setup.mode.map_or("default", |mode| mode.label())
+    );
+    println!("remote control\t{}", on_off(setup.remote_control));
+    let service = service::status(cfg);
+    println!(
+        "service\t{}",
+        match (service.installed, service.enabled, service.active) {
+            (false, ..) => "off".to_string(),
+            (true, enabled, active) => format!(
+                "{}, {}{}",
+                if enabled {
+                    "starts at login"
+                } else {
+                    "not enabled"
+                },
+                if active { "running" } else { "not running" },
+                if service.lingering || !enabled {
+                    ""
+                } else {
+                    " (at boot too after `loginctl enable-linger`)"
+                }
+            ),
+        }
+    );
+}
+
+fn manager_command(cfg: &Config, exe: &std::path::Path, action: ManagerCmd) -> Result<()> {
+    match action {
+        ManagerCmd::Setup {
+            name,
+            dir,
+            mode,
+            remote_control,
+            service: as_service,
+            no_start,
+        } => {
+            let change = ops::ManagerChange {
+                dir: dir.map(|dir| config::expand(&dir.to_string_lossy())),
+                name,
+                mode: mode.map(|mode| match mode.as_str() {
+                    "default" => String::new(),
+                    _ => mode,
+                }),
+                remote_control,
+            };
+            let setup = ops::setup_manager(cfg, exe, &change)?;
+            if as_service {
+                service::install(cfg, exe)?;
+            } else if !no_start && ops::manager_session(cfg).is_none() {
+                ops::start_manager(cfg, &State::load(), exe, None)?;
+            }
+            print_setup(cfg, &setup);
+            Ok(())
+        }
+        ManagerCmd::Start => {
+            match ops::manager_session(cfg) {
+                Some(session) => println!("{}\talready running", session.name),
+                None => println!("{}", ops::start_manager(cfg, &State::load(), exe, None)?),
+            }
+            Ok(())
+        }
+        ManagerCmd::Stop => match ops::manager_session(cfg) {
+            Some(session) => ops::close(cfg, &session),
+            None => Ok(()),
+        },
+        ManagerCmd::Run => ops::run_manager(cfg, exe),
+        ManagerCmd::Service { action } => {
+            match action {
+                ServiceAction::On => {
+                    if State::load().manager(cfg).is_none() {
+                        bail!(
+                            "there is no manager session yet: `cc-manager manager setup` creates one"
+                        )
+                    }
+                    service::install(cfg, exe)?;
+                }
+                ServiceAction::Off => service::remove(cfg)?,
+                ServiceAction::Status => {}
+            }
+            let status = service::status(cfg);
+            println!(
+                "{}\t{}\t{}\t{}",
+                service::unit_name(cfg),
+                if status.installed {
+                    "installed"
+                } else {
+                    "not installed"
+                },
+                if status.enabled {
+                    "starts at login"
+                } else {
+                    "not enabled"
+                },
+                if status.active {
+                    "running"
+                } else {
+                    "not running"
+                },
+            );
+            Ok(())
+        }
     }
 }
 
@@ -701,7 +861,15 @@ fn run(cli: Cli) -> Result<()> {
             println!("{}", all[all.len().saturating_sub(lines)..].join("\n"));
             Ok(())
         }
-        Cmd::Manager { session, clear } => {
+        Cmd::Manager {
+            action: Some(action),
+            ..
+        } => manager_command(&cfg, &exe, action),
+        Cmd::Manager {
+            session,
+            clear,
+            action: None,
+        } => {
             let mut state = State::load();
             let before = state.manager_dir(&cfg);
             let list = load_sessions(&cfg, false);
@@ -720,8 +888,11 @@ fn run(cli: Cli) -> Result<()> {
                 Some(s) => println!("{}\t{}\t{}", s.name, s.status(), s.cwd),
                 None => match state.manager_dir(&cfg) {
                     Some(dir) => println!("not running\t{}", dir.display()),
-                    None => println!("no manager session"),
+                    None => println!("no manager session: `cc-manager manager setup` creates one"),
                 },
+            }
+            if let Some(setup) = state.manager(&cfg) {
+                print_setup(&cfg, &setup);
             }
             Ok(())
         }
@@ -751,7 +922,22 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    // A command that only prints ends quietly when its reader goes, as with `| head`.
+    // The others hold a terminal or a session and see a closed pipe as an error.
+    if matches!(
+        cli.command,
+        Some(
+            Cmd::List { .. }
+                | Cmd::Peek { .. }
+                | Cmd::Usage { .. }
+                | Cmd::Guide
+                | Cmd::Manager { action: None, .. }
+        )
+    ) {
+        cc_manager_core::quiet_pipe();
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("cc-manager: {error:#}");

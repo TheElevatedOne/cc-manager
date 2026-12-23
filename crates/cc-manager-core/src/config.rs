@@ -140,6 +140,17 @@ pub struct ManagerConfig {
     pub grant: bool,
     /// Refuse the manager's attempts to start a session in a terminal or a tmux of its own.
     pub strict: bool,
+    /// Name of the manager session: of its tab, of the session in Claude Code and in
+    /// Remote Control. Empty: the name of its directory for the tab, Claude Code's own.
+    pub name: Option<String>,
+    /// The permission mode it starts in: `bypass`, `auto`, `accept-edits`, `plan` or
+    /// `manual`. Empty: the one Claude Code is set to.
+    pub permission_mode: Option<String>,
+    /// Start it with Remote Control on, so that it can be reached from the Claude apps.
+    pub remote_control: bool,
+    /// Put the `cc-sessions` skill into its directory, unless you have a skill of that
+    /// name yourself.
+    pub skill: bool,
 }
 
 impl Default for ManagerConfig {
@@ -150,6 +161,10 @@ impl Default for ManagerConfig {
             env: BTreeMap::new(),
             grant: true,
             strict: true,
+            name: None,
+            permission_mode: None,
+            remote_control: true,
+            skill: true,
         }
     }
 }
@@ -269,12 +284,31 @@ pub fn cache_dir() -> PathBuf {
         .join("cc-manager")
 }
 
+/// The manager session: where it runs and how it is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagerSetup {
+    pub dir: PathBuf,
+    pub name: Option<String>,
+    /// `None`: the mode Claude Code is set to.
+    pub mode: Option<crate::status::Mode>,
+    pub remote_control: bool,
+}
+
 /// What the manager remembers between runs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     pub manager_session_id: Option<String>,
     pub manager_cwd: Option<String>,
+    /// How the manager session starts, as set up in the manager: its name, its
+    /// permission mode (an empty text is Claude Code's own) and Remote Control.
+    /// Nothing here means the configuration file.
+    #[serde(default)]
+    pub manager_name: Option<String>,
+    #[serde(default)]
+    pub manager_mode: Option<String>,
+    #[serde(default)]
+    pub manager_remote: Option<bool>,
     /// The keys of the sessions in the order the user gave them. Sessions that are
     /// not in it follow, oldest first.
     #[serde(default)]
@@ -417,6 +451,24 @@ impl State {
             .as_deref()
             .or(cfg.manager.cwd.as_deref())
             .map(expand)
+    }
+
+    /// The manager session as it is set up: what the manager was told, else the
+    /// configuration file. `None` when there is no manager.
+    pub fn manager(&self, cfg: &Config) -> Option<ManagerSetup> {
+        let text = |set: &Option<String>, configured: &Option<String>| {
+            set.as_ref()
+                .or(configured.as_ref())
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+        };
+        Some(ManagerSetup {
+            dir: self.manager_dir(cfg)?,
+            name: text(&self.manager_name, &cfg.manager.name),
+            mode: text(&self.manager_mode, &cfg.manager.permission_mode)
+                .and_then(|mode| crate::status::Mode::named(&mode)),
+            remote_control: self.manager_remote.unwrap_or(cfg.manager.remote_control),
+        })
     }
 }
 

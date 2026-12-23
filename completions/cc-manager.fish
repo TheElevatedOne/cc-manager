@@ -42,7 +42,7 @@ complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "keys" -d 'Lis
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "watch" -d 'Watch the sessions in the background and send the notifications'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "restart" -d 'Start the program of a failed session again'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "peek" -d 'Print the screen of a session'
-complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "manager" -d 'Show the manager session, or make a session the manager'
+complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "manager" -d 'Show the manager session, make a session the manager, or set one up'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "usage" -d 'Show the usage limits of the account'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "restore" -d 'Start the sessions again that were open when the computer went down'
 complete -c cc-manager -n "__fish_cc_manager_needs_command" -f -a "guide" -d 'Print how an agent runs the sessions with cc-manager; the manager session is told this'
@@ -108,9 +108,43 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand restart" -s h -l h
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -s l -l lines -d 'Number of lines from the bottom of the screen' -r
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand peek" -s h -l help -d 'Print help'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager" -l config -d 'Configuration file' -r -F
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager" -l clear -d 'No session is the manager'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -l clear -d 'No session is the manager'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "setup" -d 'Create the manager session, or change how it starts'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "start" -d 'Start the manager session when it is not running'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "stop" -d 'Close the manager session'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "run" -d 'Start the manager session and stay until it ends: what the service runs'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "service" -d 'The systemd user service that starts the manager session at login'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s n -l name -d 'Its name: of the tab, in Claude Code and in Remote Control' -r
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s d -l dir -d 'Its directory; it is made when it is not there' -r -f -a "(__fish_complete_directories)"
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s m -l mode -d 'Its permission mode; `default` is the one Claude Code is set to' -r -f -a "default\t''
+manual\t''
+accept-edits\t''
+plan\t''
+auto\t''
+bypass\t''"
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l remote-control -d 'Start it with Remote Control (the default) or without' -r -f -a "true\t''
+false\t''"
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l service -d 'Start it at login with a systemd user service'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l no-start -d 'Do not start it now'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from start" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from start" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from stop" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from stop" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from run" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from run" -s h -l help -d 'Print help'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from service" -l config -d 'Configuration file' -r -F
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from service" -s h -l help -d 'Print help (see more with \'--help\')'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "setup" -d 'Create the manager session, or change how it starts'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "start" -d 'Start the manager session when it is not running'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "stop" -d 'Close the manager session'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "run" -d 'Start the manager session and stay until it ends: what the service runs'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "service" -d 'The systemd user service that starts the manager session at login'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l json -d 'Print JSON'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l refresh -d 'Ask the server now instead of using recent numbers'
@@ -144,7 +178,7 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fi
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "watch" -d 'Watch the sessions in the background and send the notifications'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "restart" -d 'Start the program of a failed session again'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "peek" -d 'Print the screen of a session'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "manager" -d 'Show the manager session, or make a session the manager'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "manager" -d 'Show the manager session, make a session the manager, or set one up'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "usage" -d 'Show the usage limits of the account'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "restore" -d 'Start the sessions again that were open when the computer went down'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "guide" -d 'Print how an agent runs the sessions with cc-manager; the manager session is told this'
@@ -152,3 +186,8 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fi
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "status-line" -d 'Print the session tabs for the tmux status bar'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "completions" -d 'Print a shell completion script'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and not __fish_seen_subcommand_from list new attach close take-over send rename move defaults keys watch restart peek manager usage restore guide hook status-line completions help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "setup" -d 'Create the manager session, or change how it starts'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "start" -d 'Start the manager session when it is not running'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "stop" -d 'Close the manager session'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "run" -d 'Start the manager session and stay until it ends: what the service runs'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "service" -d 'The systemd user service that starts the manager session at login'

@@ -733,6 +733,79 @@ pub fn draw(frame: &mut Frame, app: &App) {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Mode::Filter => {}
+        Mode::Manager(form) => {
+            let title = match form.exists {
+                true => "The manager session",
+                false => "Create the manager session",
+            };
+            let inner = panel(frame, app, 10, title);
+            let label = |i: usize, name: &str| match form.field == i {
+                true => Span::styled(format!(" ❯ {name:<15}"), Style::new().fg(colour).bold()),
+                false => Span::raw(format!("   {name:<15}")),
+            };
+            let text = |i: usize, name: &str, value: &str| {
+                let mut spans = vec![label(i, name), Span::raw(value.to_string())];
+                if form.field == i {
+                    spans.push(Span::styled("▏", Style::new().fg(colour)));
+                }
+                Line::from(spans)
+            };
+            let choice = |i: usize, name: &str, value: &str, note: &str| {
+                Line::from(vec![
+                    label(i, name),
+                    Span::styled("‹ ", dim()),
+                    Span::raw(value.to_string()),
+                    Span::styled(" ›", dim()),
+                    Span::styled(format!("  {note}"), dim()),
+                ])
+            };
+            let on_off = |on: bool| if on { "on" } else { "off" };
+            let mode = match form.mode {
+                0 => "Claude Code's own",
+                at => status::Mode::ALL[at - 1].label(),
+            };
+            let lines = vec![
+                text(0, "Name", &form.name),
+                text(1, "Directory", &form.dir),
+                choice(
+                    2,
+                    "Mode",
+                    mode,
+                    if mode == "bypass" {
+                        "it asks for no permission at all"
+                    } else {
+                        ""
+                    },
+                ),
+                choice(
+                    3,
+                    "Remote Control",
+                    on_off(form.remote),
+                    "reach it from the Claude apps",
+                ),
+                choice(
+                    4,
+                    "Start at login",
+                    on_off(form.service),
+                    "a systemd user service; it also brings the session back",
+                ),
+                Line::from(""),
+                Line::styled(
+                    "   The session you tell to open, check and close the others. It may run cc-manager",
+                    dim(),
+                ),
+                Line::styled("   without asking and knows how.", dim()),
+                Line::from(""),
+                Line::styled(
+                    match form.exists {
+                        true => "   ↑/↓ field · ←/→ change · Enter to save · Esc to cancel",
+                        false => "   ↑/↓ field · ←/→ change · Enter to create · Esc to cancel",
+                    },
+                    dim(),
+                ),
+            ];
+            frame.render_widget(Paragraph::new(lines), inner);
+        }
         Mode::Defaults {
             field,
             model,

@@ -88,6 +88,16 @@ jobs:
           ccm status-line --current roundtrip | grep -q roundtrip
           ccm manager roundtrip | grep -q roundtrip
           ccm manager --clear
+          # A manager session of its own: its directory, its rights and skill, its start.
+          ccm manager setup --name "CI Manager" --dir "$dir/manager" --mode plan --no-start | grep -q "mode.plan"
+          grep -q cc-manager "$dir/manager/.claude/settings.local.json"
+          grep -q "cc-manager new" "$dir/manager/.claude/skills/cc-sessions/SKILL.md"
+          ccm manager start
+          ccm list | grep -q "CI-Manager\*"
+          ccm manager stop
+          ! ccm list | grep -q CI-Manager
+          ccm manager --clear
+          test ! -e "$dir/manager/.claude/skills"
           # Tabs: a name of their own and an order.
           ccm new "$dir" --name second
           ccm rename roundtrip First tab

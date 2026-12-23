@@ -9,7 +9,7 @@ use cc_manager_core::{
     keys::{self, Act},
     notify,
     ops::{self, Start, StartOptions},
-    projects, recovery, role,
+    projects, recovery, role, service,
     sessions::{self, Host, Session, StatsCache},
     status,
     tmux::Tmux,
@@ -162,6 +162,8 @@ enum Mode {
         action: InputAction,
     },
     New(Box<NewForm>),
+    /// Create the manager session, or change how it starts.
+    Manager(Box<ManagerForm>),
     /// Typing the filter of the list.
     Filter,
     /// Choosing the model and the effort new sessions get.
@@ -185,6 +187,21 @@ const STARTS: [&str; 3] = [
 ];
 const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
 const FIELDS: usize = 6;
+
+/// The form of the manager session.
+#[derive(Debug, Clone)]
+pub(super) struct ManagerForm {
+    /// 0 name, 1 directory, 2 mode, 3 Remote Control, 4 service.
+    pub field: usize,
+    pub name: String,
+    pub dir: String,
+    /// 0 is the mode Claude Code is set to, then the modes in their order.
+    pub mode: usize,
+    pub remote: bool,
+    pub service: bool,
+    /// There is a manager already; the form changes it.
+    pub exists: bool,
+}
 
 /// The new-session dialog.
 struct NewForm {
@@ -733,6 +750,109 @@ impl App {
         self.enter(&key);
     }
 
+    /// The form that creates the manager session, or changes how it starts.
+    fn ask_manager(&mut self) {
+        let setup = self.state.manager(&self.cfg);
+        let home = |path: &std::path::Path| match path.strip_prefix(config::expand("~")) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.to_string_lossy().into_owned(),
+        };
+        let form = match &setup {
+            Some(setup) => ManagerForm {
+                field: 0,
+                name: setup.name.clone().unwrap_or_default(),
+                dir: home(&setup.dir),
+                mode: setup
+                    .mode
+                    .and_then(|mode| status::Mode::ALL.iter().position(|m| *m == mode))
+                    .map_or(0, |at| at + 1),
+                remote: setup.remote_control,
+                service: service::status(&self.cfg).installed,
+                exists: true,
+            },
+            None => ManagerForm {
+                field: 0,
+                name: "Manager".into(),
+                dir: home(&ops::default_manager_dir()),
+                mode: 0,
+                remote: self.cfg.manager.remote_control,
+                service: false,
+                exists: false,
+            },
+        };
+        self.mode = Mode::Manager(Box::new(form));
+    }
+
+    fn key_manager(&mut self, key: KeyEvent, mut form: Box<ManagerForm>) {
+        const FIELDS: usize = 5;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let text = match form.field {
+            0 => Some(&mut form.name),
+            1 => Some(&mut form.dir),
+            _ => None,
+        };
+        match (key.code, text) {
+            (KeyCode::Esc, _) => return,
+            (KeyCode::Char('c'), _) if ctrl => return,
+            (KeyCode::Enter, _) => return self.save_manager(&form),
+            (KeyCode::Char('u'), Some(text)) if ctrl => text.clear(),
+            (KeyCode::Backspace, Some(text)) => drop(text.pop()),
+            (KeyCode::Char(c), Some(text)) if !ctrl => text.push(c),
+            (KeyCode::Tab | KeyCode::Down, _) => form.field = (form.field + 1) % FIELDS,
+            (KeyCode::BackTab | KeyCode::Up, _) => form.field = (form.field + FIELDS - 1) % FIELDS,
+            (KeyCode::Left | KeyCode::Right | KeyCode::Char(' '), None) => {
+                let count = status::Mode::ALL.len() + 1;
+                match form.field {
+                    2 if key.code == KeyCode::Left => form.mode = (form.mode + count - 1) % count,
+                    2 => form.mode = (form.mode + 1) % count,
+                    3 => form.remote = !form.remote,
+                    _ => form.service = !form.service,
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Manager(form);
+    }
+
+    /// Set the manager session up as the form says, and its service; a manager that
+    /// was created just now is started.
+    fn save_manager(&mut self, form: &ManagerForm) {
+        let change = ops::ManagerChange {
+            dir: Some(config::expand(form.dir.trim())),
+            name: Some(form.name.trim().to_string()),
+            mode: Some(match form.mode {
+                0 => String::new(),
+                at => status::Mode::ALL[at - 1].label().to_string(),
+            }),
+            remote_control: Some(form.remote),
+        };
+        if form.dir.trim().is_empty() {
+            self.mode = Mode::Manager(Box::new(form.clone()));
+            return self.error("the manager session needs a directory");
+        }
+        if let Err(e) = ops::setup_manager(&self.cfg, &self.exe, &change) {
+            self.mode = Mode::Manager(Box::new(form.clone()));
+            return self.error(e);
+        }
+        self.state = State::load();
+        let had = service::status(&self.cfg).installed;
+        let done = match (form.service, had) {
+            // It starts the session, now and at every login.
+            (true, _) => service::install(&self.cfg, &self.exe),
+            (false, true) => service::remove(&self.cfg),
+            (false, false) => Ok(()),
+        };
+        if let Err(e) = done {
+            return self.error(e);
+        }
+        self.shared.refresh.store(true, Relaxed);
+        match (form.exists, form.service) {
+            (true, _) => self.info("the manager session starts like this from now on"),
+            (false, true) => self.info("the manager session is created; its service starts it"),
+            (false, false) => self.enter_manager(),
+        }
+    }
+
     fn enter_manager(&mut self) {
         let found = self
             .sessions
@@ -740,6 +860,10 @@ impl App {
             .position(|s| s.is_manager(&self.cfg, &self.state));
         if let Some(index) = found {
             return self.enter_index(index);
+        }
+        if self.state.manager(&self.cfg).is_none() {
+            // There is none yet: ask how it shall be.
+            return self.ask_manager();
         }
         match ops::start_manager(&self.cfg, &self.state, &self.exe, self.session_size()) {
             Ok(name) => self.enter(&format!("managed:{name}")),
@@ -970,6 +1094,7 @@ impl App {
                 self.mode = Mode::New(form);
             }
             Act::OpenManager => self.enter_manager(),
+            Act::SetupManager => self.ask_manager(),
             Act::MakeManager => self.toggle_manager(),
             Act::Preview => self.show_preview = !self.show_preview,
             Act::Usage => {
@@ -1211,6 +1336,7 @@ impl App {
                 }
             },
             Mode::New(form) => self.key_new(key, form),
+            Mode::Manager(form) => self.key_manager(key, form),
             Mode::Defaults {
                 field,
                 model,

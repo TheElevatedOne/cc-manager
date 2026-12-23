@@ -61,8 +61,9 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 - **Usage limits**: the 5-hour session and weekly percentages of the account with their reset times, in the
   dashboard and in the bar above every open session. When the plan has a limit of its own for some models,
   such as the weekly limit of the Fable models, that is shown next to them.
-- **Manager session**: mark one session as the manager. It is pinned to the top, <kbd>g</kbd> opens it and
-  starts it when it is not running.
+- **Manager session**: one session for telling Claude to open, check and close the others. CC Manager creates
+  it with the name, directory and permission mode you choose, with Remote Control on, and can start it at
+  login with a systemd user service. It is pinned to the top and <kbd>g</kbd> opens it.
 - **Recovery**: after a power cut or a restart, one key starts the sessions again that were open, each on
   the conversation it had.
 - **Scriptable**: `cc-manager list|new|send|peek|rename|move|close` do the same from a shell, so the manager
@@ -140,7 +141,8 @@ Press <kbd>n</kbd>, type a directory or a few letters of a project you have used
 | <kbd>/</kbd> | Filter the list by name, directory or state; <kbd>Esc</kbd> shows all again |
 | <kbd>M</kbd> | Turn the notifications of the session off and on |
 | <kbd>D</kbd> | Set the model and effort new sessions get |
-| <kbd>g</kbd> | Open the manager session, starting it if needed |
+| <kbd>g</kbd> | Open the manager session, starting it if needed; create it when there is none |
+| <kbd>G</kbd> | Create the manager session, or change its name, mode, Remote Control and service |
 | <kbd>m</kbd> | Make the session the manager, or stop it being one |
 | <kbd>t</kbd> | Take over a session from another terminal: it is ended there and resumed here |
 | <kbd>b</kbd> / <kbd>B</kbd> | Bring back the sessions that were open before a restart / forget them |
@@ -323,23 +325,63 @@ things keeps its configuration and only gets the <kbd>Ctrl</kbd>+<kbd>Q</kbd> ke
 ### The manager session
 
 The manager is the session you keep for general work, such as telling Claude to open, check or close the
-others. Select it and press <kbd>m</kbd>, or set it in the configuration file. A session is the manager when it
-runs in the manager directory.
+others. <kbd>g</kbd> opens it. When there is none yet, <kbd>g</kbd> asks how it shall be and creates it:
 
-<kbd>g</kbd> opens it. When it is not running it is started with `[manager] command`, or with
-`claude --continue` in the manager directory. It gets `CC_MANAGER_ROLE=manager` in its environment.
+| Field | What it sets |
+| --- | --- |
+| Name | The name of its tab, of the session in Claude Code, and of the session in Remote Control |
+| Directory | Where it runs. The directory is made when it is not there; the default is `~/.local/share/cc-manager/manager` |
+| Mode | The permission mode it starts in: Claude Code's own, manual, accept edits, plan, auto or bypass |
+| Remote Control | Start it with Remote Control, so that you reach it from the Claude apps. On by default |
+| Start at login | A systemd user service that starts it with your session and brings it back when it ends |
 
-The manager has rights the other sessions do not. They are written to `.claude/settings.local.json` in the
-manager directory when the manager is chosen, and taken out again when it is cleared or moved:
+<kbd>G</kbd> opens the same form later to change it; the manager starts that way from its next start on.
+A session that already runs can be made the manager too: select it and press <kbd>m</kbd>. A session is
+the manager when it runs in the manager directory.
 
-- it may run `cc-manager` without being asked for permission,
+The same from the command line:
+
+```sh
+cc-manager manager setup --name "Night Shift" --dir ~/night-shift --mode bypass --service
+cc-manager manager                         # how it is set up, and whether it runs
+cc-manager manager start                   # start it when it is not running
+cc-manager manager stop                    # close it
+cc-manager manager service on              # the service: on, off, status
+```
+
+When it is not running it is started in the manager directory on its last conversation, with
+`--name`, `--remote-control` and its permission mode, or with `[manager] command` when you set one. It
+gets `CC_MANAGER_ROLE=manager` in its environment. In bypass mode Claude Code asks once whether you
+accept that mode; until you have, the manager shows as *needs you · accept bypass mode*.
+
+The manager has rights the other sessions do not. They are written into the manager directory when the
+manager is created or chosen, and taken out again when it is cleared or moved:
+
+- it may run `cc-manager` without being asked for permission (`.claude/settings.local.json`),
 - at every start, and after every compaction, Claude Code tells it how to run the sessions with
   `cc-manager` (the text of `cc-manager guide`),
+- it has the skill `cc-sessions` with the same commands (`.claude/skills/cc-sessions/`), unless you have
+  a skill of that name yourself, which then is the one it uses,
 - a shell command of its own that would start a Claude session in a terminal or in tmux is refused, so
   every session it starts is hosted by CC Manager and shows up in the dashboard.
 
 A manager that is already running gets them the next time it starts. `[manager] grant = false` turns all
-of this off, `[manager] strict = false` only the refusing.
+of this off, `[manager] strict = false` only the refusing, `[manager] skill = false` only the skill.
+
+#### The service
+
+`cc-manager manager service on` writes `~/.config/systemd/user/cc-manager.service`, enables it and
+starts it. The service is `cc-manager manager run`: it starts the manager session in CC Manager's tmux
+server and stays for as long as that session is there. When the session ends or its program fails, the
+service starts it again after 15 seconds. `systemctl --user stop cc-manager` closes the manager session
+and nothing else; the other sessions go on.
+
+- It starts when you log in. To have it start at boot, before anybody logs in, turn lingering on once:
+  `loginctl enable-linger`.
+- A service starts with next to no environment. The unit file therefore carries the `PATH` (and locale)
+  of the shell the service was turned on from, and the sessions the manager starts have that `PATH` too.
+  Turn the service on again after a change to it.
+- `cc-manager manager service off` stops and removes it.
 
 ### After a power cut or a restart
 
@@ -451,6 +493,10 @@ is in [data/config.example.toml](data/config.example.toml).
 | `[manager] env` | `{}` | Extra environment for the manager session |
 | `[manager] grant` | `true` | Give the manager the right to run `cc-manager` and tell it how, in `.claude/settings.local.json` of its directory |
 | `[manager] strict` | `true` | Refuse the manager's commands that start a session in a terminal or a tmux of its own |
+| `[manager] name` | unset | Name of the manager session: of its tab, in Claude Code and in Remote Control |
+| `[manager] permission_mode` | unset | `bypass`, `auto`, `accept-edits`, `plan` or `manual`; unset is the mode Claude Code is set to |
+| `[manager] remote_control` | `true` | Start the manager session with Remote Control |
+| `[manager] skill` | `true` | Put the skill `cc-sessions` into the manager directory |
 | `[notify] enabled` | `true` | Send notifications |
 | `[notify] desktop` | `true` | Desktop notifications with `notify-send` |
 | `[notify] needs_you` | `true` | Notify when a session waits for an answer |

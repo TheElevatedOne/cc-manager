@@ -150,6 +150,33 @@ impl Mode {
         })
     }
 
+    pub const ALL: [Mode; 5] = [
+        Mode::Manual,
+        Mode::AcceptEdits,
+        Mode::Plan,
+        Mode::Auto,
+        Mode::Bypass,
+    ];
+
+    /// From the way the manager writes a mode, `bypass` or `accept-edits`, and
+    /// from Claude Code's own names for it.
+    pub fn named(text: &str) -> Option<Mode> {
+        let wanted = text.trim().to_lowercase().replace(['-', '_'], " ");
+        Mode::parse(text.trim()).or_else(|| Mode::ALL.into_iter().find(|m| m.label() == wanted))
+    }
+
+    /// The options that start Claude Code in this mode.
+    pub fn args(self) -> Vec<String> {
+        let mode = match self {
+            Mode::Bypass => return vec!["--dangerously-skip-permissions".into()],
+            Mode::Manual => "manual",
+            Mode::AcceptEdits => "acceptEdits",
+            Mode::Plan => "plan",
+            Mode::Auto => "auto",
+        };
+        vec!["--permission-mode".into(), mode.into()]
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Mode::Manual => "manual",
@@ -208,6 +235,9 @@ pub fn read_screen(screen: &str) -> Option<&'static str> {
     let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
     if has("Trust this folder?") || has("Do you trust the files in this folder?") {
         Some("trust this folder")
+    } else if has("running in Bypass Permissions mode") && has("Yes, I accept") {
+        // Asked once, before the first session in that mode.
+        Some("accept bypass mode")
     } else if has("Would you like to proceed?") {
         Some("plan approval")
     } else if has("Select login method") || has("Paste code here") {
@@ -412,6 +442,12 @@ mod tests {
         assert_eq!(
             read_screen(" Trust this folder?\n ❯ No, exit\n   Yes, I trust this folder\n"),
             Some("trust this folder")
+        );
+        assert_eq!(
+            read_screen(
+                "  WARNING: Claude Code running in Bypass Permissions mode\n  ❯ No, exit\n    Yes, I accept\n"
+            ),
+            Some("accept bypass mode")
         );
         assert_eq!(read_screen("❯ hello\n"), None);
         // A new session draws at the top of an otherwise empty screen.

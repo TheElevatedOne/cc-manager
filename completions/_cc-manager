@@ -184,8 +184,107 @@ _arguments "${_arguments_options[@]}" : \
 '()--clear[No session is the manager]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'::session:_default' \
+'::session -- The session to make the manager:_default' \
+":: :_cc-manager__subcmd__manager_commands" \
+"*::: :->manager" \
 && ret=0
+
+    case $state in
+    (manager)
+        words=($line[2] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:cc-manager-manager-command-$line[2]:"
+        case $line[2] in
+            (setup)
+_arguments "${_arguments_options[@]}" : \
+'-n+[Its name\: of the tab, in Claude Code and in Remote Control]:NAME:_default' \
+'--name=[Its name\: of the tab, in Claude Code and in Remote Control]:NAME:_default' \
+'-d+[Its directory; it is made when it is not there]:DIR:_files -/' \
+'--dir=[Its directory; it is made when it is not there]:DIR:_files -/' \
+'-m+[Its permission mode; \`default\` is the one Claude Code is set to]:MODE:(default manual accept-edits plan auto bypass)' \
+'--mode=[Its permission mode; \`default\` is the one Claude Code is set to]:MODE:(default manual accept-edits plan auto bypass)' \
+'--remote-control=[Start it with Remote Control (the default) or without]::ON:(true false)' \
+'--config=[Configuration file]:FILE:_files' \
+'--service[Start it at login with a systemd user service]' \
+'(--service)--no-start[Do not start it now]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+'--config=[Configuration file]:FILE:_files' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+'::action:((on\:"Install it, start it now and at every login"
+off\:"Stop it, which closes the manager session, and remove it"
+status\:""))' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_cc-manager__subcmd__manager__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:cc-manager-manager-help-command-$line[1]:"
+        case $line[1] in
+            (setup)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
 ;;
 (usage)
 _arguments "${_arguments_options[@]}" : \
@@ -305,7 +404,39 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (manager)
 _arguments "${_arguments_options[@]}" : \
+":: :_cc-manager__subcmd__help__subcmd__manager_commands" \
+"*::: :->manager" \
 && ret=0
+
+    case $state in
+    (manager)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:cc-manager-help-manager-command-$line[1]:"
+        case $line[1] in
+            (setup)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(service)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
 ;;
 (usage)
 _arguments "${_arguments_options[@]}" : \
@@ -362,7 +493,7 @@ _cc-manager_commands() {
 'watch:Watch the sessions in the background and send the notifications' \
 'restart:Start the program of a failed session again' \
 'peek:Print the screen of a session' \
-'manager:Show the manager session, or make a session the manager' \
+'manager:Show the manager session, make a session the manager, or set one up' \
 'usage:Show the usage limits of the account' \
 'restore:Start the sessions again that were open when the computer went down' \
 'guide:Print how an agent runs the sessions with cc-manager; the manager session is told this' \
@@ -414,7 +545,7 @@ _cc-manager__subcmd__help_commands() {
 'watch:Watch the sessions in the background and send the notifications' \
 'restart:Start the program of a failed session again' \
 'peek:Print the screen of a session' \
-'manager:Show the manager session, or make a session the manager' \
+'manager:Show the manager session, make a session the manager, or set one up' \
 'usage:Show the usage limits of the account' \
 'restore:Start the sessions again that were open when the computer went down' \
 'guide:Print how an agent runs the sessions with cc-manager; the manager session is told this' \
@@ -472,8 +603,39 @@ _cc-manager__subcmd__help__subcmd__list_commands() {
 }
 (( $+functions[_cc-manager__subcmd__help__subcmd__manager_commands] )) ||
 _cc-manager__subcmd__help__subcmd__manager_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'setup:Create the manager session, or change how it starts' \
+'start:Start the manager session when it is not running' \
+'stop:Close the manager session' \
+'run:Start the manager session and stay until it ends\: what the service runs' \
+'service:The systemd user service that starts the manager session at login' \
+    )
     _describe -t commands 'cc-manager help manager commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__manager__subcmd__run_commands] )) ||
+_cc-manager__subcmd__help__subcmd__manager__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help manager run commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__manager__subcmd__service_commands] )) ||
+_cc-manager__subcmd__help__subcmd__manager__subcmd__service_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help manager service commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__manager__subcmd__setup_commands] )) ||
+_cc-manager__subcmd__help__subcmd__manager__subcmd__setup_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help manager setup commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__manager__subcmd__start_commands] )) ||
+_cc-manager__subcmd__help__subcmd__manager__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help manager start commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__help__subcmd__manager__subcmd__stop_commands] )) ||
+_cc-manager__subcmd__help__subcmd__manager__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager help manager stop commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__help__subcmd__move_commands] )) ||
 _cc-manager__subcmd__help__subcmd__move_commands() {
@@ -547,8 +709,82 @@ _cc-manager__subcmd__list_commands() {
 }
 (( $+functions[_cc-manager__subcmd__manager_commands] )) ||
 _cc-manager__subcmd__manager_commands() {
-    local commands; commands=()
+    local commands; commands=(
+'setup:Create the manager session, or change how it starts' \
+'start:Start the manager session when it is not running' \
+'stop:Close the manager session' \
+'run:Start the manager session and stay until it ends\: what the service runs' \
+'service:The systemd user service that starts the manager session at login' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
     _describe -t commands 'cc-manager manager commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help_commands() {
+    local commands; commands=(
+'setup:Create the manager session, or change how it starts' \
+'start:Start the manager session when it is not running' \
+'stop:Close the manager session' \
+'run:Start the manager session and stay until it ends\: what the service runs' \
+'service:The systemd user service that starts the manager session at login' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'cc-manager manager help commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help__subcmd__help_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager help help commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help__subcmd__run_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager help run commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help__subcmd__service_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help__subcmd__service_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager help service commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help__subcmd__setup_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help__subcmd__setup_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager help setup commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help__subcmd__start_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager help start commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__help__subcmd__stop_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__help__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager help stop commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__run_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager run commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__service_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__service_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager service commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__setup_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__setup_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager setup commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__start_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager start commands' commands "$@"
+}
+(( $+functions[_cc-manager__subcmd__manager__subcmd__stop_commands] )) ||
+_cc-manager__subcmd__manager__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'cc-manager manager stop commands' commands "$@"
 }
 (( $+functions[_cc-manager__subcmd__move_commands] )) ||
 _cc-manager__subcmd__move_commands() {

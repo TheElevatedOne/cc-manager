@@ -102,17 +102,75 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
     Ok(name)
 }
 
-/// Start the manager session: the configured command, else `claude --continue`
-/// (or a new conversation) in the manager directory.
+/// Whether the Claude Code that sessions are started with has an option.
+pub fn claude_has(cfg: &Config, option: &str) -> bool {
+    let program = config::expand(&cfg.claude_bin);
+    let Ok(help) = Command::new(program)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&help.stdout).lines().any(|line| {
+        // "  -n, --name <name>      Set a display name"
+        let options = line.trim_start().split("  ").next().unwrap_or("");
+        options.split([' ', ',']).any(|word| word == option)
+    })
+}
+
+/// The command of the manager session: Claude Code with its last conversation,
+/// its name, Remote Control and its permission mode.
+fn manager_argv(
+    cfg: &Config,
+    setup: &config::ManagerSetup,
+    (model, effort): (Option<String>, Option<String>),
+    continues: bool,
+    has: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let given = |flag: &str| cfg.default_args.iter().any(|a| a == flag);
+    let mut argv = vec![cfg.claude_bin.clone()];
+    argv.extend(cfg.default_args.iter().cloned());
+    if continues {
+        argv.push("--continue".into());
+    }
+    if let Some(name) = &setup.name {
+        argv.extend(["--name".into(), name.clone()]);
+    }
+    // Under its name there too, where this Claude Code has Remote Control.
+    if setup.remote_control && !given("--remote-control") && has("--remote-control") {
+        argv.push("--remote-control".into());
+        argv.extend(setup.name.clone());
+    }
+    if let Some(mode) = setup.mode {
+        argv.extend(mode.args());
+    }
+    // The manager's own model and effort, as for every session.
+    for (flag, value) in [("--model", model), ("--effort", effort)] {
+        if let Some(value) = value.filter(|_| !given(flag)) {
+            argv.extend([flag.to_string(), value]);
+        }
+    }
+    argv
+}
+
+/// Start the manager session: the configured command, else Claude Code in the
+/// manager directory as it is set up.
 pub fn start_manager(
     cfg: &Config,
     state: &State,
     exe: &Path,
     size: Option<(u16, u16)>,
 ) -> Result<String> {
-    let Some(dir) = state.manager_dir(cfg) else {
-        bail!("no manager session chosen: select a session and press m, or set [manager] cwd")
+    let Some(setup) = state.manager(cfg) else {
+        bail!(
+            "there is no manager session yet: press g to create one, or select a session and press m"
+        )
     };
+    let dir = setup.dir.clone();
+    if !dir.is_dir() {
+        bail!("{} is not a directory", dir.display());
+    }
     let mut env: Vec<(String, String)> = cfg
         .manager
         .env
@@ -123,28 +181,119 @@ pub fn start_manager(
     crate::role::sync(cfg, exe, state, None)?;
     let tmux = Tmux::managed(cfg);
     tmux.write_conf(cfg, exe)?;
+    let label = setup.name.clone().unwrap_or(dir_name(&dir));
     let name = if cfg.manager.command.is_empty() {
-        let mut argv = vec![cfg.claude_bin.clone()];
-        argv.extend(cfg.default_args.iter().cloned());
-        if crate::projects::last_conversation(&dir).is_some() {
-            argv.push("--continue".into());
-        }
-        // The manager's own model and effort, as for every session.
-        let (model, effort) = state.defaults(cfg);
-        for (flag, value) in [("--model", model), ("--effort", effort)] {
-            if let Some(value) = value.filter(|_| !cfg.default_args.iter().any(|a| a == flag)) {
-                argv.extend([flag.to_string(), value]);
-            }
-        }
-        tmux.new_session(&dir_name(&dir), &dir, &argv, &env, size)?
+        let argv = manager_argv(
+            cfg,
+            &setup,
+            state.defaults(cfg),
+            crate::projects::last_conversation(&dir).is_some(),
+            &|option| claude_has(cfg, option),
+        );
+        tmux.new_session(&label, &dir, &argv, &env, size)?
     } else {
         let mut argv = cfg.manager.command.clone();
         argv[0] = config::expand(&argv[0]).to_string_lossy().into_owned();
-        tmux.new_session(&dir_name(&dir), &dir, &argv, &env, size)?
+        tmux.new_session(&label, &dir, &argv, &env, size)?
     };
     tmux.configure(cfg, exe)?;
     crate::notify::ensure_watcher(cfg, exe);
     Ok(name)
+}
+
+/// Where the manager session lives when no directory is named.
+pub fn default_manager_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| config::expand("~/.local/share"))
+        .join("cc-manager/manager")
+}
+
+/// What to set up of the manager session; `None` leaves a thing as it is.
+#[derive(Debug, Clone, Default)]
+pub struct ManagerChange {
+    pub dir: Option<PathBuf>,
+    pub name: Option<String>,
+    /// A permission mode by name; an empty text for the one Claude Code is set to.
+    pub mode: Option<String>,
+    pub remote_control: Option<bool>,
+}
+
+/// Create the manager session, or change how it is set up: its directory is made,
+/// it gets the manager's rights and the skill, and the next start is as set up here.
+/// A manager that is running goes on as it was started.
+pub fn setup_manager(
+    cfg: &Config,
+    exe: &Path,
+    change: &ManagerChange,
+) -> Result<config::ManagerSetup> {
+    if let Some(mode) = change.mode.as_deref().filter(|m| !m.trim().is_empty())
+        && crate::status::Mode::named(mode).is_none()
+    {
+        bail!("{mode} is no permission mode: bypass, auto, accept-edits, plan or manual")
+    }
+    let before = State::load().manager_dir(cfg);
+    let dir = change
+        .dir
+        .clone()
+        .or(before.clone())
+        .unwrap_or_else(default_manager_dir);
+    std::fs::create_dir_all(&dir)?;
+    let dir = dir.canonicalize()?;
+    let state = State::update(|state| {
+        if before.as_deref() != Some(dir.as_path()) {
+            // Another directory is another session.
+            state.manager_session_id = None;
+        }
+        state.manager_cwd = Some(dir.to_string_lossy().into_owned());
+        if let Some(name) = &change.name {
+            state.manager_name = Some(name.trim().to_string());
+        }
+        if let Some(mode) = &change.mode {
+            state.manager_mode = Some(mode.trim().to_string());
+        }
+        if let Some(remote) = change.remote_control {
+            state.manager_remote = Some(remote);
+        }
+        state.clone()
+    })?;
+    crate::role::sync(cfg, exe, &state, before.as_deref())?;
+    state
+        .manager(cfg)
+        .ok_or_else(|| anyhow::anyhow!("the manager session could not be set up"))
+}
+
+/// The manager session, when it is there.
+pub fn manager_session(cfg: &Config) -> Option<Session> {
+    let state = State::load();
+    crate::sessions::discover(cfg)
+        .into_iter()
+        .find(|s| s.is_manager(cfg, &state))
+}
+
+/// Start the manager session unless it runs, and stay for as long as it does.
+/// This is what the service runs: it ends with an error when the session is gone
+/// or its program has failed, and is then started again.
+pub fn run_manager(cfg: &Config, exe: &Path) -> Result<()> {
+    if manager_session(cfg).is_none() {
+        let name = start_manager(cfg, &State::load(), exe, None)?;
+        println!("started the manager session {name}");
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        match manager_session(cfg) {
+            None => bail!("the manager session has ended"),
+            Some(session) if session.dead => {
+                // What it said goes to the journal; the session makes room for a new one.
+                if let Some((tmux, _, pane)) = session.tmux(cfg) {
+                    let screen = tmux.capture(pane, false, true).unwrap_or_default();
+                    eprintln!("{screen}");
+                }
+                let _ = close(cfg, &session);
+                bail!("the manager session has failed")
+            }
+            Some(_) => {}
+        }
+    }
 }
 
 fn alive(pid: u32) -> bool {
@@ -447,4 +596,70 @@ pub fn take_over(
             ..StartOptions::default()
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_manager_starts_as_it_is_set_up() {
+        use crate::status::Mode;
+        let cfg = Config::default();
+        let mut setup = config::ManagerSetup {
+            dir: PathBuf::from("/m"),
+            name: Some("Night Shift".into()),
+            mode: Some(Mode::Bypass),
+            remote_control: true,
+        };
+        let words = |argv: Vec<String>| argv[1..].join(" ");
+        assert_eq!(
+            words(manager_argv(
+                &cfg,
+                &setup,
+                (Some("opus".into()), None),
+                true,
+                &|_| true
+            )),
+            "--continue --name Night Shift --remote-control Night Shift \
+             --dangerously-skip-permissions --model opus"
+        );
+        // A Claude Code without Remote Control is started without it.
+        assert_eq!(
+            words(manager_argv(&cfg, &setup, (None, None), false, &|_| false)),
+            "--name Night Shift --dangerously-skip-permissions"
+        );
+        // No name, the mode Claude Code is set to, no Remote Control: nothing is said.
+        setup.name = None;
+        setup.mode = None;
+        assert_eq!(
+            words(manager_argv(&cfg, &setup, (None, None), false, &|_| true)),
+            "--remote-control"
+        );
+        setup.mode = Some(Mode::Plan);
+        setup.remote_control = false;
+        assert_eq!(
+            words(manager_argv(
+                &cfg,
+                &setup,
+                (None, Some("high".into())),
+                false,
+                &|_| true
+            )),
+            "--permission-mode plan --effort high"
+        );
+        // The modes by the names the manager and Claude Code have for them.
+        for (text, mode) in [
+            ("bypass", Mode::Bypass),
+            ("accept-edits", Mode::AcceptEdits),
+            ("Accept Edits", Mode::AcceptEdits),
+            ("acceptEdits", Mode::AcceptEdits),
+            ("manual", Mode::Manual),
+            ("plan", Mode::Plan),
+            ("auto", Mode::Auto),
+        ] {
+            assert_eq!(Mode::named(text), Some(mode), "{text}");
+        }
+        assert_eq!(Mode::named("yolo"), None);
+    }
 }
