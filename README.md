@@ -244,10 +244,17 @@ new session is added at the end. Move a tab with <kbd>Shift</kbd>+<kbd>↑</kbd>
 dashboard, with <kbd>Shift</kbd>+<kbd>F3</kbd> / <kbd>F4</kbd> inside a session, by dragging it in the bar, or
 with `cc-manager move`.
 
-<kbd>r</kbd> gives a tab a name of its own; inside a session <kbd>F6</kbd> or a right click on the tab does
-the same. The name Claude Code gave the session is not changed and stays in the details line of the
-dashboard. An empty name gives the tab Claude Code's name back. A session Claude Code has no topic for yet is
-shown under the name of its directory.
+<kbd>r</kbd> names a session; inside a session <kbd>F6</kbd> or a right click on the tab does the same. The
+name is the session's real name: CC Manager types `/rename` into the session, so Claude Code has it too, in
+Remote Control and in its own list of conversations. When the session is busy or you have typed something
+into it, the tab has the name at once and Claude Code is told as soon as the session sits at an empty prompt.
+An empty name gives the tab Claude Code's name back.
+
+Names are kept. Every session is started under a name: the one you give, else the name its conversation
+had, else the name of its directory. Without one Claude Code calls a session by made-up words such as
+`host-smooth-acorn` until it has a topic, and shows it under them in Remote Control; such a session is
+shown under the name of its directory here and gets that name the next time it is started.
+`real_names = false` turns both off: tabs then only have names in CC Manager.
 
 Order and names are kept in `~/.local/state/cc-manager/state.json` and come back with the sessions after a
 restart.
@@ -486,6 +493,7 @@ is in [data/config.example.toml](data/config.example.toml).
 | `mouse` | `true` | tmux mouse support inside sessions |
 | `refresh_ms` | `1000` | Refresh interval of the dashboard |
 | `oauth_usage` | `true` | Read the usage limits from the account |
+| `real_names` | `true` | Start every session under its name and rename it in Claude Code when you name its tab |
 | `usage_refresh_secs` | `300` | Ask the account for usage again when its last answer is older than this |
 | `watcher` | `true` | Run the watcher in the background: notifications, and the list of open sessions for after a restart |
 | `[manager] cwd` | unset | Directory of the manager session |

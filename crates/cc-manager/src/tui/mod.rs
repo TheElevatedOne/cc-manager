@@ -84,6 +84,8 @@ fn session_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
             let mut list = sessions::discover(&cfg);
             stats.fill(&mut list);
             sessions::read_screens(&cfg, &mut list);
+            // A name given while its session was busy is told to it now.
+            ops::apply_names(&cfg, &list);
             if tx.send(Msg::Sessions(list)).is_err() {
                 break;
             }
@@ -691,13 +693,14 @@ impl App {
 
     fn rename(&mut self, key: &str, name: &str) {
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let done = State::update(|state| match name.is_empty() {
-            true => state.labels.remove(key).is_some(),
-            false => state.labels.insert(key.to_string(), name.clone()) != Some(name.clone()),
-        });
+        let Some(session) = self.all.iter().find(|s| s.key == key) else {
+            return;
+        };
+        let done = ops::rename(&self.cfg, session, &name);
+        self.state = State::load();
         match done {
             Ok(true) if name.is_empty() => self.info("the tab has Claude's name again"),
-            Ok(true) => self.info(format!("tab named {name}")),
+            Ok(true) => self.info(format!("named {name}")),
             Ok(false) => {}
             Err(e) => self.error(e),
         }
@@ -1006,6 +1009,7 @@ impl App {
         let options = StartOptions {
             cwd,
             name: Some(form.name.clone()).filter(|n| !n.trim().is_empty()),
+            title: None,
             start,
             model: choice(&form.models, form.model),
             effort: choice(&efforts, form.effort),

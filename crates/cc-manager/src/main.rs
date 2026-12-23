@@ -541,6 +541,8 @@ fn status_line(
     recovery::observe(cfg, &State::load(), &list);
     sessions::fill_modes(&mut list);
     sessions::read_screens(cfg, &mut list);
+    // A name given while its session was busy is told to it now.
+    ops::apply_names(cfg, &list);
     sessions::arrange(&mut list, cfg, &State::load());
     list.retain(|s| s.tmux(cfg).is_some());
     let here = |s: &Session| match &s.host {
@@ -670,6 +672,7 @@ fn run(cli: Cli) -> Result<()> {
             let options = StartOptions {
                 cwd: cwd.clone(),
                 name,
+                title: None,
                 start,
                 model,
                 effort,
@@ -707,14 +710,10 @@ fn run(cli: Cli) -> Result<()> {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            let key = found.key.clone();
-            State::update(|state| match name.is_empty() {
-                true => drop(state.labels.remove(&key)),
-                false => drop(state.labels.insert(key, name.clone())),
-            })?;
+            ops::rename(&cfg, found, &name)?;
             match name.is_empty() {
                 true => println!("{} has its own name again", found.own_name),
-                false => println!("{} is now shown as {name}", found.own_name),
+                false => println!("{} is now named {name}", found.own_name),
             }
             Ok(())
         }

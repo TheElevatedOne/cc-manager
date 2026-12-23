@@ -41,6 +41,25 @@ pub fn last_conversation(dir: &Path) -> Option<SystemTime> {
         .max()
 }
 
+/// The transcript of the conversation `claude --continue` goes on with in `dir`.
+pub fn last_transcript(dir: &Path) -> Option<PathBuf> {
+    let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    let project = claude::claude_dir()
+        .join("projects")
+        .join(claude::slug(&dir.to_string_lossy()));
+    fs::read_dir(project)
+        .ok()?
+        .flatten()
+        .map(|f| f.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|path| {
+            let meta = path.metadata().ok()?;
+            (meta.len() > 0).then(|| Some((meta.modified().ok()?, path)))?
+        })
+        .max()
+        .map(|(_, path)| path)
+}
+
 /// Directories with a saved conversation, most recently used first.
 pub fn recent() -> Vec<PathBuf> {
     let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();

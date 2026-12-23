@@ -25,7 +25,7 @@ Run the other sessions with `cc-manager`, and only with it:
   cc-manager send <session> \"<text>\"  type a prompt into a session and send it
   cc-manager peek <session> -l 40     read the last lines of a session's screen
   cc-manager close <session>          end a session; its conversation stays on disk
-  cc-manager rename <session> <name>  name the tab of a session
+  cc-manager rename <session> <name>  name a session: its tab, and the session in Claude Code
   cc-manager restart <session>        start a session again whose program failed
   cc-manager take-over <session>      move a session from a plain terminal into CC Manager
   cc-manager restore                  start the sessions again that were open when the computer

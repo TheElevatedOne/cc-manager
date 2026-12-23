@@ -30,6 +30,9 @@ pub enum Start {
 pub struct StartOptions {
     pub cwd: PathBuf,
     pub name: Option<String>,
+    /// The name the session had, for one that is started again: it is told to
+    /// Claude Code, while the tab keeps the name it would have without it.
+    pub title: Option<String>,
     pub start: Start,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -42,6 +45,56 @@ fn dir_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "session".into())
+}
+
+/// The name a session is started under, and its other options without a name of
+/// their own when this one replaces it. In order: the name that was asked for, the
+/// one its conversation has (`title`), one among the options, and the directory's.
+/// Claude Code would call a session nobody named by made-up words, and show it
+/// under them in Remote Control too.
+fn start_name(
+    cfg: &Config,
+    opts: &StartOptions,
+    title: Option<String>,
+) -> (Option<String>, Vec<String>) {
+    let text = |name: &Option<String>| {
+        name.as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+    };
+    let own = |arg: &String| arg == "--name" || arg == "-n";
+    let said = opts
+        .extra_args
+        .iter()
+        .chain(&cfg.default_args)
+        .any(|a| own(a) || a.starts_with("--name="));
+    let without_name = || {
+        let mut out = Vec::new();
+        let mut args = opts.extra_args.iter();
+        while let Some(arg) = args.next() {
+            match arg {
+                arg if own(arg) => drop(args.next()),
+                arg if arg.starts_with("--name=") => {}
+                arg => out.push(arg.clone()),
+            }
+        }
+        out
+    };
+    if let Some(name) = text(&opts.name) {
+        return (Some(name), without_name());
+    }
+    if !cfg.real_names {
+        return (None, opts.extra_args.clone());
+    }
+    if let Some(name) = text(&opts.title).or(title) {
+        return (Some(name), without_name());
+    }
+    // The conversation picker says which one it is only later.
+    if said || opts.start == Start::Pick {
+        return (None, opts.extra_args.clone());
+    }
+    (Some(dir_name(&opts.cwd)), opts.extra_args.clone())
 }
 
 /// Start a Claude Code session in the manager's tmux server. Returns the tmux session name.
@@ -74,16 +127,23 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
     };
     let model = or_default(&opts.model, default_model, "--model");
     let effort = or_default(&opts.effort, default_effort, "--effort");
+    let title = match &opts.start {
+        Start::Continue => crate::projects::last_transcript(&opts.cwd),
+        Start::Resume(id) => crate::claude::transcript_path(id, &opts.cwd.to_string_lossy()),
+        Start::New | Start::Pick => None,
+    }
+    .and_then(|transcript| crate::claude::title_of(&transcript));
+    let (name, extra_args) = start_name(cfg, opts, title);
     for (flag, value) in [
         ("--model", &model),
         ("--effort", &effort),
-        ("--name", &opts.name),
+        ("--name", &name),
     ] {
         if let Some(value) = value.as_ref().filter(|v| !v.trim().is_empty()) {
             argv.extend([flag.to_string(), value.trim().to_string()]);
         }
     }
-    argv.extend(opts.extra_args.iter().cloned());
+    argv.extend(extra_args);
     let label = opts
         .name
         .clone()
@@ -505,6 +565,83 @@ pub fn open(cfg: &Config, exe: &Path, key: &str, own_screen: bool) -> Result<(Le
     }
 }
 
+/// Whether the prompt of a Claude Code screen (with its colours, as `capture -e`
+/// gives it) is empty: nothing typed, at most the suggestion Claude Code shows dim.
+pub fn prompt_is_empty(screen: &str) -> bool {
+    let Some(line) = screen.lines().rev().find(|line| {
+        let plain = line.trim_start_matches("\u{1b}[39m").trim_start();
+        plain.starts_with('❯')
+    }) else {
+        return false;
+    };
+    let rest = line.split_once('❯').map_or("", |(_, rest)| rest);
+    let rest = rest.trim_start_matches([' ', '\u{a0}']);
+    rest.trim().is_empty() || rest.starts_with("\u{1b}[2m")
+}
+
+/// Name a session: its tab at once, and the session in Claude Code with `/rename`,
+/// so that it has that name in Remote Control and when it is started again. Claude
+/// Code is told now when the session sits at an empty prompt, else as soon as it
+/// does ([`apply_names`]). An empty name gives the tab Claude Code's name back.
+/// Returns whether anything changed.
+pub fn rename(cfg: &Config, session: &Session, name: &str) -> Result<bool> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let key = session.key.clone();
+    let changed = State::update(|state| match name.is_empty() {
+        true => {
+            state.pending_names.remove(&key);
+            state.labels.remove(&key).is_some()
+        }
+        false => {
+            if cfg.real_names && session.tmux(cfg).is_some() {
+                state.pending_names.insert(key.clone(), name.clone());
+            }
+            state.labels.insert(key.clone(), name.clone()) != Some(name.clone())
+        }
+    })?;
+    apply_names(cfg, std::slice::from_ref(session));
+    Ok(changed)
+}
+
+/// Tell Claude Code the names that wait for it, for the sessions that sit at an
+/// empty prompt now. Cheap when no name waits.
+pub fn apply_names(cfg: &Config, sessions: &[Session]) {
+    let state = State::load();
+    if state.pending_names.is_empty() {
+        return;
+    }
+    for (key, name) in &state.pending_names {
+        let Some(session) = sessions.iter().find(|s| s.key == *key) else {
+            continue;
+        };
+        let Some((tmux, _, pane)) = session.tmux(cfg) else {
+            continue;
+        };
+        let at_rest = session
+            .live
+            .as_ref()
+            .is_some_and(|live| live.status.as_deref() == Some("idle"));
+        if !at_rest || session.dead || session.asks.is_some() {
+            continue;
+        }
+        // It has the name already: nothing to type.
+        let has = session.live.as_ref().is_some_and(|live| {
+            live.name.as_deref() == Some(name) && live.name_source.as_deref() == Some("user")
+        });
+        if !has {
+            let screen = tmux.capture(pane, true, false).unwrap_or_default();
+            if !prompt_is_empty(&screen) {
+                continue;
+            }
+        }
+        // Whoever takes the name out of the list is the one that types it.
+        let mine = State::update(|state| state.pending_names.remove(key) == Some(name.clone()));
+        if mine.unwrap_or(false) && !has {
+            let _ = tmux.send_text(pane, &format!("/rename {name}"), true);
+        }
+    }
+}
+
 /// Bring a shell of the session to the front, opening one when it has none, so
 /// that opening the session shows the shell.
 pub fn show_shell(cfg: &Config, session: &Session) -> Result<()> {
@@ -592,6 +729,8 @@ pub fn take_over(
         &StartOptions {
             cwd: PathBuf::from(&live.cwd),
             start: Start::Resume(live.session_id.clone()),
+            // Under the name it shows here, which made-up words are not.
+            title: Some(session.name.clone()),
             size,
             ..StartOptions::default()
         },
@@ -601,6 +740,107 @@ pub fn take_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_starts_under_a_name() {
+        let cfg = Config::default();
+        let opts =
+            |name: Option<&str>, title: Option<&str>, start: Start, extra: &[&str]| StartOptions {
+                cwd: PathBuf::from("/work/hyprhue"),
+                name: name.map(str::to_string),
+                title: title.map(str::to_string),
+                start,
+                extra_args: extra.iter().map(|a| a.to_string()).collect(),
+                ..StartOptions::default()
+            };
+        let name = |opts: &StartOptions, title: Option<&str>| {
+            let (name, extra) = start_name(&cfg, opts, title.map(str::to_string));
+            (name.unwrap_or_default(), extra.join(" "))
+        };
+        // The name that was asked for, before everything else.
+        let asked = opts(
+            Some(" Night shift "),
+            Some("old"),
+            Start::Continue,
+            &["--name", "x", "-v"],
+        );
+        assert_eq!(
+            name(&asked, Some("title")),
+            ("Night shift".into(), "-v".into())
+        );
+        // A session started again: the name it had, then its conversation's.
+        let again = opts(None, Some("Had"), Start::Continue, &["--name=x"]);
+        assert_eq!(name(&again, Some("title")), ("Had".into(), String::new()));
+        let continued = opts(None, None, Start::Continue, &[]);
+        assert_eq!(
+            name(&continued, Some("Bulwark Rust rewrite")).0,
+            "Bulwark Rust rewrite"
+        );
+        // Nobody named it: one among its options stays, else the directory's.
+        let said = opts(None, None, Start::New, &["-n", "mine"]);
+        assert_eq!(name(&said, None), (String::new(), "-n mine".into()));
+        assert_eq!(name(&opts(None, None, Start::New, &[]), None).0, "hyprhue");
+        // The picker says later which conversation it is.
+        assert_eq!(name(&opts(None, None, Start::Pick, &[]), None).0, "");
+        // Switched off, only a name that was asked for is passed on.
+        let off = Config {
+            real_names: false,
+            ..Config::default()
+        };
+        assert_eq!(start_name(&off, &continued, Some("title".into())).0, None);
+        assert_eq!(
+            start_name(&off, &asked, None).0.as_deref(),
+            Some("Night shift")
+        );
+    }
+
+    #[test]
+    fn an_empty_prompt_is_told_from_a_draft() {
+        let rule = "\u{1b}[38;5;244m────────";
+        let screen =
+            |prompt: &str| format!("● done\n{rule}\n{prompt}\n{rule}\n  ⏵⏵ auto mode on\n");
+        assert!(prompt_is_empty(&screen("\u{1b}[39m❯\u{a0}")));
+        assert!(prompt_is_empty(&screen("❯ ")));
+        // What Claude Code suggests is shown dim and is not typed.
+        assert!(prompt_is_empty(&screen(
+            "\u{1b}[39m❯\u{a0}\u{1b}[2mTry \"fix typecheck errors\"\u{1b}[0m"
+        )));
+        assert!(!prompt_is_empty(&screen("\u{1b}[39m❯\u{a0}a draft")));
+        assert!(!prompt_is_empty(&screen("❯ /rename")));
+        // No prompt on screen: a question, a menu, another program.
+        assert!(!prompt_is_empty(
+            "Trust this folder?\n ❯ No, exit\n   Yes\n"
+        ));
+        assert!(!prompt_is_empty("just text\n"));
+    }
+
+    #[test]
+    fn a_conversation_has_the_name_given_last() {
+        let dir = std::env::temp_dir().join(format!("ccm-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.jsonl");
+        let write = |lines: &[&str]| std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        write(&[r#"{"type":"user","message":"custom-title is a word here"}"#]);
+        assert_eq!(crate::claude::title_of(&file), None);
+        write(&[
+            r#"{"type":"ai-title","aiTitle":"Made by Claude","sessionId":"x"}"#,
+            r#"{"type":"assistant"}"#,
+        ]);
+        assert_eq!(
+            crate::claude::title_of(&file).as_deref(),
+            Some("Made by Claude")
+        );
+        write(&[
+            r#"{"type":"custom-title","customTitle":"first","sessionId":"x"}"#,
+            r#"{"type":"custom-title","customTitle":"Second Name","sessionId":"x"}"#,
+            r#"{"type":"ai-title","aiTitle":"Made by Claude","sessionId":"x"}"#,
+        ]);
+        assert_eq!(
+            crate::claude::title_of(&file).as_deref(),
+            Some("Second Name")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_manager_starts_as_it_is_set_up() {

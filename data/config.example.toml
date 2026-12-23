@@ -63,6 +63,9 @@ mouse = true
 refresh_ms = 1000
 # Read the usage limits from the account (OAuth, no API key).
 oauth_usage = true
+# The names here are the sessions' names in Claude Code too: every session is started with --name (the name
+# given, else the one its conversation had, else its directory's), and naming a tab types /rename into it.
+real_names = true
 # Ask the account again when its last answer is older than this many seconds.
 usage_refresh_secs = 300
 # Run the watcher in the background: notifications, and the list of open sessions for after a restart.

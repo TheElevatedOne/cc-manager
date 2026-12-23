@@ -180,6 +180,29 @@ pub fn tail_mode(transcript: &Path) -> Option<String> {
     (!mode.is_empty() && mode.len() < 40).then(|| mode.to_string())
 }
 
+/// The name of a conversation: the one the user gave it, else the title Claude Code
+/// made for it. Both are written into the transcript again and again, so its end
+/// has them.
+pub fn title_of(transcript: &Path) -> Option<String> {
+    const TAIL: u64 = 1024 * 1024;
+    let mut file = File::open(transcript).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let last = |kind: &str, field: &str| {
+        let mark = format!("\"type\":\"{kind}\"");
+        text.lines().rev().find_map(|line| {
+            let entry: serde_json::Value =
+                serde_json::from_str(line.contains(&mark).then_some(line)?).ok()?;
+            let title = entry.get(field)?.as_str()?.trim();
+            (entry["type"] == kind && !title.is_empty()).then(|| title.to_string())
+        })
+    };
+    last("custom-title", "customTitle").or_else(|| last("ai-title", "aiTitle"))
+}
+
 /// Numbers read from a transcript.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Stats {

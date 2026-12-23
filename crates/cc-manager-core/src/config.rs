@@ -73,6 +73,10 @@ pub struct Config {
     pub usage_refresh_secs: u64,
     /// Read usage limits from the account's OAuth usage endpoint.
     pub oauth_usage: bool,
+    /// The names in the manager are the names of the sessions: every session starts
+    /// under its name (the one given, else the one its conversation had, else its
+    /// directory's), and a tab named in the manager is renamed in Claude Code.
+    pub real_names: bool,
     pub manager: ManagerConfig,
     pub notify: NotifyConfig,
     /// Keys of the dashboard, by action: `close = "x del"`. `cc-manager keys`
@@ -204,6 +208,7 @@ impl Default for Config {
             refresh_ms: 1000,
             usage_refresh_secs: 300,
             oauth_usage: true,
+            real_names: true,
             manager: ManagerConfig::default(),
             notify: NotifyConfig::default(),
             keys: BTreeMap::new(),
@@ -317,6 +322,10 @@ pub struct State {
     /// Claude Code has for the session.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// Names given in the manager that Claude Code has not been told yet, by
+    /// session key: its session was busy or had something typed.
+    #[serde(default)]
+    pub pending_names: BTreeMap<String, String>,
     /// Sessions that send no notifications.
     #[serde(default)]
     pub muted: BTreeSet<String>,
@@ -398,6 +407,7 @@ impl State {
     pub fn forget(&mut self, key: &str) {
         self.order.retain(|k| k != key);
         self.labels.remove(key);
+        self.pending_names.remove(key);
         self.muted.remove(key);
     }
 

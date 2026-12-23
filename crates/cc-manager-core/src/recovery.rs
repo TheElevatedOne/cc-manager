@@ -204,6 +204,8 @@ pub fn restore(cfg: &Config, exe: &std::path::Path, size: Option<(u16, u16)>) ->
                 false => Start::Resume(session.session_id.clone()),
             },
             extra_args: extra,
+            // Under the name it had, in Claude Code and in Remote Control too.
+            title: Some(session.title().to_string()),
             size,
             ..StartOptions::default()
         };
