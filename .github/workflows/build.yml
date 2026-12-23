@@ -122,7 +122,7 @@ jobs:
             && ./configure --prefix="$HOME/tmux" --disable-openssl --disable-shared --disable-samples --disable-libevent-regress >/dev/null \
             && make -j4 install >/dev/null)
           (cd tmux-3.8a \
-            && ./configure --prefix="$HOME/tmux" --disable-utf8proc CFLAGS="-I$HOME/tmux/include" LDFLAGS="-L$HOME/tmux/lib" \
+            && ./configure --prefix="$HOME/tmux" --disable-utf8proc --disable-jemalloc CFLAGS="-I$HOME/tmux/include" LDFLAGS="-L$HOME/tmux/lib" \
                  LIBEVENT_CORE_CFLAGS="-I$HOME/tmux/include" LIBEVENT_CORE_LIBS="-L$HOME/tmux/lib -levent_core" >/dev/null \
             && make -j4 install >/dev/null)
 
