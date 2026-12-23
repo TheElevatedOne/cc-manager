@@ -10,6 +10,7 @@ pub mod projects;
 pub mod recovery;
 pub mod relay;
 pub mod role;
+pub mod screen;
 pub mod sessions;
 pub mod status;
 pub mod tmux;

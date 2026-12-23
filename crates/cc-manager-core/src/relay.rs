@@ -6,8 +6,8 @@
 //! pressed while Num Lock or Caps Lock is on arrive in a form it passes on as garbage.
 //!
 //! So the tmux client runs in a pseudo terminal here. What it draws goes to the real terminal
-//! unchanged, with kitty's protocol switched on while tmux has the screen. What is typed is rewritten
-//! into the forms tmux reads.
+//! unchanged, with kitty's protocol switched on for as long as the client runs. What is typed is
+//! rewritten into the forms tmux reads.
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -18,7 +18,8 @@ use std::process::{Command, ExitStatus, Stdio};
 /// kitty's keyboard protocol, "disambiguate escape codes" only.
 const PUSH: &[u8] = b"\x1b[>1u";
 const POP: &[u8] = b"\x1b[<u";
-/// kitty keeps one keyboard mode per screen, and tmux draws on the alternate one.
+/// Switching to the alternate screen (`h`) and back (`l`). The manager holds that screen for as long
+/// as it runs, and the client is told not to switch; if one does all the same, it stays here.
 const ALT_SCREEN: &[u8] = b"\x1b[?1049";
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -219,30 +220,20 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// Passes on what tmux draws, and switches kitty's protocol on and off with the alternate screen.
-fn draw(mut data: &[u8], on: &mut bool, out: &mut Vec<u8>) {
+/// Passes on what tmux draws, without a switch to the alternate screen or back.
+fn draw(mut data: &[u8], out: &mut Vec<u8>) {
     while let Some(at) = find(data, ALT_SCREEN) {
         let after = at + ALT_SCREEN.len();
         match data.get(after) {
-            Some(b'h') => {
-                out.extend_from_slice(&data[..=after]);
-                out.extend_from_slice(PUSH);
-                *on = true;
-            }
-            Some(b'l') => {
+            Some(b'h' | b'l') => {
                 out.extend_from_slice(&data[..at]);
-                if std::mem::take(on) {
-                    out.extend_from_slice(POP);
-                }
-                out.extend_from_slice(&data[at..=after]);
+                data = &data[after + 1..];
             }
             _ => {
                 out.extend_from_slice(&data[..after]);
                 data = &data[after..];
-                continue;
             }
         }
-        data = &data[after + 1..];
     }
     out.extend_from_slice(data);
 }
@@ -292,17 +283,17 @@ fn write_all(fd: RawFd, mut data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn window_size(fd: RawFd) -> io::Result<libc::winsize> {
+pub(crate) fn window_size(fd: RawFd) -> io::Result<libc::winsize> {
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     check(unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) })?;
     Ok(size)
 }
 
 /// The real terminal in raw mode, put back when dropped.
-struct Raw(libc::termios);
+pub(crate) struct Raw(libc::termios);
 
 impl Raw {
-    fn enter() -> io::Result<Self> {
+    pub(crate) fn enter() -> io::Result<Self> {
         let mut mode: libc::termios = unsafe { std::mem::zeroed() };
         check(unsafe { libc::tcgetattr(0, &mut mode) })?;
         let saved = mode;
@@ -319,6 +310,8 @@ impl Drop for Raw {
 }
 
 /// Runs the tmux client in a pseudo terminal and waits for it, like `Command::status`.
+/// The pseudo terminal is the client's input, which is where tmux looks for its terminal;
+/// where its output goes is left as the command says.
 pub fn status(mut command: Command) -> io::Result<ExitStatus> {
     let size = window_size(0)?;
     let (mut master, mut slave) = (0, 0);
@@ -335,7 +328,6 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
     check(unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })?;
     command
         .stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
     unsafe {
         command.pre_exec(|| {
@@ -352,10 +344,12 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
     resized.set_nonblocking(true)?;
     let signal = signal_hook::low_level::pipe::register(libc::SIGWINCH, notify)?;
     let raw = Raw::enter();
+    // On before the client draws, off when it is gone: kitty keeps the mode with the screen, and
+    // the screen stays the same one from the dashboard into the session and back.
+    let on = write_all(1, PUSH).is_ok();
 
     let master_fd = master.as_raw_fd();
     let mut keys = Keys::default();
-    let mut on = false;
     let mut buf = vec![0u8; 1 << 16];
     let mut out = Vec::with_capacity(1 << 16);
     loop {
@@ -401,7 +395,7 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
         if fds[1].revents != 0 {
             match read(master_fd, &mut buf) {
                 Ok(n) if n > 0 => {
-                    draw(&buf[..n], &mut on, &mut out);
+                    draw(&buf[..n], &mut out);
                     if write_all(1, &out).is_err() {
                         break;
                     }
@@ -429,8 +423,7 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
     drop(master);
     let status = child.wait();
     if on {
-        // The client went without leaving the alternate screen; take the protocol off it.
-        let _ = write_all(1, b"\x1b[?1049h\x1b[<u\x1b[?1049l");
+        let _ = write_all(1, POP);
     }
     drop(raw);
     status
@@ -524,14 +517,16 @@ mod tests {
     }
 
     #[test]
-    fn the_protocol_follows_the_alternate_screen() {
-        let (mut on, mut out) = (false, Vec::new());
-        draw(b"a\x1b[?1049hb", &mut on, &mut out);
-        assert!(on);
-        assert_eq!(out, b"a\x1b[?1049h\x1b[>1ub");
+    fn a_client_does_not_switch_the_screen() {
+        let mut out = Vec::new();
+        draw(b"a\x1b[?1049hb", &mut out);
+        assert_eq!(out, b"ab");
         out.clear();
-        draw(b"c\x1b[?1049ld\x1b[?1049l", &mut on, &mut out);
-        assert!(!on);
-        assert_eq!(out, b"c\x1b[<u\x1b[?1049ld\x1b[?1049l");
+        draw(b"c\x1b[?1049ld\x1b[?1049l", &mut out);
+        assert_eq!(out, b"cd");
+        // Everything else is passed on as it is, other modes too.
+        out.clear();
+        draw(b"\x1b[?2026h\x1b[?1049$p\x1b[?25l\x1b[?2026l", &mut out);
+        assert_eq!(out, b"\x1b[?2026h\x1b[?1049$p\x1b[?25l\x1b[?2026l");
     }
 }

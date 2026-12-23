@@ -266,6 +266,12 @@ fn merge(mut known: Usage, statusline: Option<Usage>) -> Usage {
     known
 }
 
+/// What is known without asking anybody: the last answer of the endpoint, with
+/// session and week from the status line cache where that is newer. Never waits.
+pub fn known() -> Usage {
+    merge(load_cache().unwrap_or_default(), from_statusline_cache())
+}
+
 /// The best known usage. Asks the endpoint only when what it said is older than
 /// `usage_refresh_secs` (or `force`), and at most once per interval.
 pub fn current(cfg: &config::Config, force: bool) -> Usage {
@@ -281,6 +287,9 @@ pub fn current(cfg: &config::Config, force: bool) -> Usage {
             force,
         )
     {
+        // Said before the answer is there: nobody else asks meanwhile.
+        known.attempted_at = now();
+        save_cache(&known);
         match fetch_oauth() {
             Ok(fresh) => known = fresh,
             Err(e) => known.error = Some(e.to_string()),

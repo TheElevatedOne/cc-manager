@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -248,40 +249,79 @@ pub enum Left {
     Rename(String),
 }
 
+/// The sessions as the bar inside a session shows them: found, read and put in
+/// the order of the tabs.
+fn look(cfg: &Config) -> Vec<Session> {
+    let mut all = crate::sessions::discover(cfg);
+    crate::sessions::fill_modes(&mut all);
+    crate::sessions::read_screens(cfg, &mut all);
+    crate::sessions::arrange(&mut all, cfg, &State::load());
+    all
+}
+
 /// Open the session with the given key in this terminal and stay with tmux until the
 /// user returns, following the next / previous keys from session to session.
 /// Returns how they left and the key of the session they were in last.
-pub fn open(cfg: &Config, exe: &Path, key: &str) -> Result<(Left, String)> {
+///
+/// The terminal is on the alternate screen the whole time: every tmux client draws
+/// over what is there and leaves its last frame, so one session follows another
+/// without a frame of anything else between them. The dashboard is on that screen
+/// already; a caller that is not says so with `own_screen`, and it is taken here.
+pub fn open(cfg: &Config, exe: &Path, key: &str, own_screen: bool) -> Result<(Left, String)> {
     use crate::tmux::Request;
+    let _screen = own_screen.then(crate::screen::Screen::enter).flatten();
     let mut key = key.to_string();
     // Said once in the session that is opened next.
     let mut note: Option<String> = None;
+    // The keys of the tmux servers that were made ready in this run.
+    let mut ready: HashMap<Option<PathBuf>, Option<String>> = HashMap::new();
+    let mut first = true;
+    let mut all = look(cfg);
     loop {
-        let mut all = crate::sessions::discover(cfg);
-        crate::sessions::read_screens(cfg, &mut all);
-        // The order and the names can change while a session is on screen.
-        crate::sessions::arrange(&mut all, cfg, &State::load());
         let Some(session) = all.iter().find(|s| s.key == key) else {
             return Ok((Left::Ended, key));
         };
         let Some((tmux, name, _)) = session.tmux(cfg) else {
             bail!("{} runs in another terminal, not in tmux", session.name)
         };
-        let hint = prepare_open(cfg, exe, session, &all);
+        let server = match &session.host {
+            Host::Tmux { socket, .. } => Some(socket.clone()),
+            _ => None,
+        };
+        let hint = ready
+            .entry(server)
+            .or_insert_with(|| prepare_open(cfg, exe, session, &all))
+            .clone();
         let hint = note.take().or(hint);
-        tmux.take_request();
-        let mut attach = tmux.attach_command(name, hint.as_deref());
+        if std::mem::take(&mut first) {
+            // A request nobody carried out is not for this run.
+            tmux.take_request();
+        }
+        // The bar as it is now, for the first frame; tmux has its own once the
+        // command of the bar has run for the new client.
+        let ring: Vec<&Session> = all.iter().filter(|s| s.tmux(cfg).is_some()).collect();
+        let bar = crate::relay::window_size(0).ok().map(|size| {
+            crate::bar::render(
+                cfg,
+                &ring,
+                &|s| s.key == key,
+                &crate::usage::known(),
+                Some(size.ws_col as usize),
+            )
+        });
+        let mut attach = tmux.attach_command(name, hint.as_deref(), bar.as_deref());
         let status = if crate::relay::wanted(cfg.kitty_keys) {
             crate::relay::status(attach)?
         } else {
             attach.status()?
         };
+        if !status.success() {
+            tmux.clear_override();
+        }
         let request = tmux.take_request();
         // The sessions that can be opened, in the order of the dashboard and the bar
         // as they are now: tabs may have moved and sessions come and gone meanwhile.
-        let mut all = crate::sessions::discover(cfg);
-        crate::sessions::read_screens(cfg, &mut all);
-        crate::sessions::arrange(&mut all, cfg, &State::load());
+        all = look(cfg);
         let ring: Vec<&Session> = all.iter().filter(|s| s.tmux(cfg).is_some()).collect();
         if ring.is_empty() {
             return Ok((Left::Ended, key));

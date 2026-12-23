@@ -62,6 +62,10 @@ pub struct Pane {
 // A pane whose program has exited has no current path: the directory of its session stands in.
 const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_dead_status}\t#{@cc-shell}\t#{?pane_current_path,#{pane_current_path},#{session_path}}";
 
+/// Where [`Tmux::attach_command`] keeps its terminal overrides for the moment of
+/// the attach: an entry of its own, so that nothing of the user's is touched.
+const OVERRIDE: &str = "terminal-overrides[790]";
+
 impl Tmux {
     /// The server that hosts the sessions started by the manager.
     pub fn managed(cfg: &Config) -> Tmux {
@@ -248,9 +252,15 @@ impl Tmux {
             )
         };
         let key = cfg.detach_key.as_str();
-        let left = format!(
-            "#({exe} status-line --socket '#{{socket_path}}' --current '#{{session_name}}' --width '#{{client_width}}')"
+        // The bar is the output of a command, which tmux keeps for every client on
+        // its own: a client that has just attached has none yet. Until it has, the
+        // bar is what the manager put into `@cc-bar` when it opened the session, so
+        // the tabs are there in the first frame. In a condition `,` and `}` end a part.
+        let job = format!(
+            "#({} status-line --socket '#{{socket_path}}' --current '#{{session_name}}' --width '#{{client_width}}')",
+            exe.replace('#', "##").replace(',', "#,").replace('}', "#}")
         );
+        let left = format!("#{{?#{{!=:{job},}},{job},#{{@cc-bar}}}}");
         let accent = cfg.tmux_accent();
         // The line under the bar: the windows of the session (Claude Code and its
         // shells) when there are shells, then the keys, on a rule.
@@ -409,8 +419,11 @@ bind Q set -s @cc-manager-request quit \\; detach-client
 unbind -q -n S-PPage
 unbind -q -T copy-mode S-PPage
 unbind -q -T copy-mode S-NPage
+# What an attach sets for its client, should one have died half way.
+set -su {override}
 source-file -q {user_quoted}
 ",
+            override = OVERRIDE,
             user = user.display(),
             mouse = on_off(cfg.mouse),
             status = if cfg.status_bar { "2" } else { "off" },
@@ -609,11 +622,37 @@ source-file -q {user_quoted}
         Ok(())
     }
 
+    /// Take back what [`Tmux::attach_command`] sets for its client, after a client
+    /// that did not get as far as doing it itself.
+    pub fn clear_override(&self) {
+        let _ = self.run(["set", "-su", OVERRIDE]);
+    }
+
     /// Command that attaches the current terminal to a session, showing `hint`
     /// for a few seconds once it is on screen.
-    pub fn attach_command(&self, session: &str, hint: Option<&str>) -> Command {
+    ///
+    /// The client draws over what is on screen and leaves its last frame there: it
+    /// does not switch to the alternate screen and back, does not clear, and prints
+    /// nothing when it goes. Going from the dashboard to a session, and from one
+    /// session to the next, is then one frame replacing another, with nothing in
+    /// between. The terminal has to be on the alternate screen already.
+    ///
+    /// `bar` is the bar of the session as it is now, for the first frame.
+    pub fn attach_command(&self, session: &str, hint: Option<&str>, bar: Option<&str>) -> Command {
         let mut cmd = self.command();
-        cmd.args(["attach-session", "-t", &format!("={session}")]);
+        let target = format!("={session}");
+        // A frame is put on screen in one piece.
+        cmd.args(["-T", "sync"]);
+        if let Some(bar) = bar {
+            cmd.args(["set", "-t", &format!("{target}:"), "@cc-bar", bar, ";"]);
+        }
+        // tmux reads the capabilities of a terminal when a client attaches: set for
+        // the moment of the attach, this goes for this client only.
+        cmd.args(["set", "-s", OVERRIDE, "*:smcup@:rmcup@:clear=\\E[H", ";"]);
+        cmd.args(["attach-session", "-t", &target, ";"]);
+        cmd.args(["set", "-su", OVERRIDE]);
+        // "[detached]" and "[exited]" are all the client ever writes there.
+        cmd.stdout(Stdio::null());
         if let Some(hint) = hint {
             cmd.args([
                 ";",
@@ -755,7 +794,32 @@ mod tests {
                 .unwrap();
             assert_eq!(tmux.take_request(), request);
         }
-        assert!(show(&["show", "-gv", "status-format[0]"]).contains("status-line"));
+        // The bar is what its command printed, and until a new client has that,
+        // what the manager set for the first frame.
+        let bar = show(&["show", "-gv", "status-format[0]"]);
+        assert!(bar.contains("status-line") && bar.contains("#{@cc-bar}"));
+        // An attach sets the bar of the session and, for the moment of the attach,
+        // what keeps the client from switching screens. Here it fails for want of a
+        // terminal, which is the one case that leaves the latter behind.
+        let overrides = || show(&["show", "-s", "terminal-overrides"]);
+        let before = overrides();
+        let mut attach = tmux.attach_command(&name, None, Some("#[fg=red]tabs, and usage"));
+        let status = attach
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert_eq!(
+            show(&["show", "-t", &format!("={name}:"), "-v", "@cc-bar"]),
+            "#[fg=red]tabs, and usage"
+        );
+        assert!(overrides().contains("smcup@"));
+        tmux.clear_override();
+        assert_eq!(overrides(), before);
+        // Taking it back twice is not an error.
+        tmux.clear_override();
+        assert_eq!(overrides(), before);
 
         tmux.reset_to_defaults().unwrap();
         assert_eq!(show(&["show", "-gv", "status"]), "on");

@@ -482,6 +482,11 @@ it.
 - **Hosting** is done by tmux on the socket `cc-manager`, separate from your own tmux server and its
   configuration. The server is a daemon of its own, so it outlives the dashboard and the terminal. Claude
   runs in the first window of its tmux session, each shell in a further one.
+- **Opening a session** is tmux attaching to it in your terminal. CC Manager keeps the terminal on one
+  screen from its start to its end and has every tmux client draw over what is there: for that client only,
+  tmux does not switch to the alternate screen and back, does not clear, and prints no `[detached]`. The
+  dashboard, a session and the next session replace each other frame by frame, and the bar with the tabs is
+  part of the first frame.
 - **Notifications** come from `cc-manager watch`, one background process that compares the states of the
   sessions once a second.
 

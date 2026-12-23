@@ -11,13 +11,13 @@ use cc_manager_core::{
     ops::{self, Start, StartOptions},
     projects, recovery, role,
     sessions::{self, Session, StatsCache},
-    status::{Mode, Phase, Tone},
+    status::{Mode, Phase},
     tmux::Tmux,
     usage::{self, Meter},
 };
 use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::json;
-use std::process::ExitCode;
+use std::{io::Write, process::ExitCode};
 
 #[derive(Parser)]
 #[command(name = "cc-manager", version, about, long_about = None)]
@@ -313,7 +313,7 @@ fn pick<'a>(
 }
 
 fn attach(cfg: &Config, key: &str) -> Result<()> {
-    let (left, _) = ops::open(cfg, &std::env::current_exe()?, key)?;
+    let (left, _) = ops::open(cfg, &std::env::current_exe()?, key, true)?;
     if left == ops::Left::Ended {
         bail!("the session has ended");
     }
@@ -334,23 +334,10 @@ fn meter_text(label: &str, meter: Option<Meter>) -> String {
     }
 }
 
-/// tmux style markup colouring a percentage by how close the limit is.
-fn tmux_meter(label: &str, meter: Option<Meter>) -> Option<String> {
-    let percent = meter?.current();
-    let colour = match percent {
-        p if p >= 90.0 => "red",
-        p if p >= 75.0 => "yellow",
-        _ => "green",
-    };
-    Some(format!(
-        "#[dim]{label} #[nodim fg={colour}]{percent:.0}%#[default]"
-    ))
-}
-
 fn usage_command(cfg: &Config, as_json: bool, refresh: bool, tmux: bool) -> Result<()> {
     let usage = usage::current(cfg, refresh);
     if tmux {
-        print!("{}", usage_meters(cfg));
+        print!("{}", bar::usage_text(&usage));
     } else if as_json {
         println!("{}", serde_json::to_string_pretty(&usage)?);
     } else {
@@ -403,60 +390,15 @@ fn status_line(
         } => real(socket) == wanted && session == current,
         sessions::Host::External => false,
     };
-    let accent = cfg.tmux_accent();
-    let tabs: Vec<bar::Tab> = list
-        .iter()
-        .map(|session| {
-            let phase = session.phase();
-            let colour = match phase.tone() {
-                Tone::Accent => format!("fg={accent}"),
-                Tone::Good => "fg=green".to_string(),
-                Tone::Warn => "fg=yellow bold".to_string(),
-                Tone::Bad => "fg=red".to_string(),
-                Tone::Quiet => "dim".to_string(),
-                Tone::Shell => "fg=magenta".to_string(),
-            };
-            // Plan mode shows on the tab, as Claude Code marks it itself.
-            let plan = session.mode() == Some(Mode::Plan);
-            bar::Tab {
-                name: session.name.clone(),
-                glyph: match plan {
-                    true => format!("#[fg=cyan]⏸ #[default]#[{colour}]{}", phase.glyph()),
-                    false => format!("#[{colour}]{}", phase.glyph()),
-                },
-                glyph_width: if plan { 3 } else { 1 },
-                current: here(session),
-                needs_you: phase.needs_you(),
-            }
-        })
-        .collect();
-    // With the width of the terminal known, the usage figures come from here too
-    // and keep their place at the right end however many tabs there are.
-    let usage = match width {
-        Some(_) => usage_meters(cfg),
-        None => String::new(),
-    };
-    let room = width.map_or(0, |w| w.saturating_sub(bar::drawn_width(&usage) + 2));
-    print!("{}", bar::layout(&tabs, room, &accent));
-    if !usage.is_empty() {
-        print!("#[align=right]{usage} ");
+    let ring: Vec<&Session> = list.iter().collect();
+    // One line, and at once: tmux draws it as soon as it is there.
+    println!("{}", bar::render(cfg, &ring, &here, &usage::known(), width));
+    let _ = std::io::stdout().flush();
+    // The account is asked for the usage after the bar is out, so that the bar never
+    // waits for an answer; the next one has the new figures.
+    if width.is_some() {
+        usage::current(cfg, false);
     }
-}
-
-/// The usage of the account as the bar shows it.
-fn usage_meters(cfg: &Config) -> String {
-    let usage = usage::current(cfg, false);
-    let mut meters = vec![
-        tmux_meter("session", usage.five_hour),
-        tmux_meter("week", usage.seven_day),
-    ];
-    // The limits of single models, when the plan has them: `fable 63%`.
-    for scoped in &usage.scoped {
-        let label = scoped.name.to_lowercase().replace('#', "");
-        meters.push(tmux_meter(&label, Some(scoped.meter)));
-    }
-    let meters: Vec<String> = meters.into_iter().flatten().collect();
-    meters.join("#[dim] · #[default]")
 }
 
 /// Claude Code runs this in the manager session: at its start to tell it how to run sessions, and before a

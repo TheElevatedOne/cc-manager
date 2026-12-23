@@ -5,6 +5,12 @@
 //! tabs around the current one and says how many are out of sight on each side.
 //! The usage figures at the right end of the bar always keep their place.
 
+use crate::{
+    config::Config,
+    sessions::Session,
+    status::{Mode, Tone},
+    usage::{Meter, Usage},
+};
 use unicode_width::UnicodeWidthStr;
 
 /// One session of the bar.
@@ -144,6 +150,83 @@ pub fn layout(tabs: &[Tab], room: usize, accent: &str) -> String {
     out
 }
 
+/// tmux style markup colouring a percentage by how close the limit is.
+fn meter(label: &str, meter: Option<Meter>) -> Option<String> {
+    let percent = meter?.current();
+    let colour = match percent {
+        p if p >= 90.0 => "red",
+        p if p >= 75.0 => "yellow",
+        _ => "green",
+    };
+    Some(format!(
+        "#[dim]{label} #[nodim fg={colour}]{percent:.0}%#[default]"
+    ))
+}
+
+/// The usage of the account as the bar shows it: `session 39% · week 32%`, and
+/// the limits of single models when the plan has them: `fable 63%`.
+pub fn usage_text(usage: &Usage) -> String {
+    let mut meters = vec![
+        meter("session", usage.five_hour),
+        meter("week", usage.seven_day),
+    ];
+    for scoped in &usage.scoped {
+        let label = scoped.name.to_lowercase().replace('#', "");
+        meters.push(meter(&label, Some(scoped.meter)));
+    }
+    let meters: Vec<String> = meters.into_iter().flatten().collect();
+    meters.join("#[dim] · #[default]")
+}
+
+/// The whole bar as one session shows it: a tab for every session that can be
+/// opened, `current` among them, and with the width of the terminal known the
+/// usage at the right end, which keeps its place however many tabs there are.
+pub fn render(
+    cfg: &Config,
+    sessions: &[&Session],
+    current: &dyn Fn(&Session) -> bool,
+    usage: &Usage,
+    width: Option<usize>,
+) -> String {
+    let accent = cfg.tmux_accent();
+    let tabs: Vec<Tab> = sessions
+        .iter()
+        .map(|session| {
+            let phase = session.phase();
+            let colour = match phase.tone() {
+                Tone::Accent => format!("fg={accent}"),
+                Tone::Good => "fg=green".to_string(),
+                Tone::Warn => "fg=yellow bold".to_string(),
+                Tone::Bad => "fg=red".to_string(),
+                Tone::Quiet => "dim".to_string(),
+                Tone::Shell => "fg=magenta".to_string(),
+            };
+            // Plan mode shows on the tab, as Claude Code marks it itself.
+            let plan = session.mode() == Some(Mode::Plan);
+            Tab {
+                name: session.name.clone(),
+                glyph: match plan {
+                    true => format!("#[fg=cyan]⏸ #[default]#[{colour}]{}", phase.glyph()),
+                    false => format!("#[{colour}]{}", phase.glyph()),
+                },
+                glyph_width: if plan { 3 } else { 1 },
+                current: current(session),
+                needs_you: phase.needs_you(),
+            }
+        })
+        .collect();
+    let usage = match width {
+        Some(_) => usage_text(usage),
+        None => String::new(),
+    };
+    let room = width.map_or(0, |w| w.saturating_sub(drawn_width(&usage) + 2));
+    let mut bar = layout(&tabs, room, &accent);
+    if !usage.is_empty() {
+        bar.push_str(&format!("#[align=right]{usage} "));
+    }
+    bar
+}
+
 /// How wide a text with tmux styles (`#[...]`) draws.
 pub fn drawn_width(text: &str) -> usize {
     let mut plain = String::new();
@@ -162,6 +245,48 @@ pub fn drawn_width(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::Scoped;
+
+    #[test]
+    fn the_usage_names_the_limit_of_a_model() {
+        let at = |percent: f64| Meter {
+            percent,
+            resets_at: None,
+        };
+        let mut usage = Usage {
+            five_hour: Some(at(39.0)),
+            seven_day: Some(at(32.0)),
+            ..Usage::default()
+        };
+        let plain = |usage: &Usage| {
+            let text = usage_text(usage);
+            (strip(&text), drawn_width(&text))
+        };
+        assert_eq!(plain(&usage), ("session 39% · week 32%".to_string(), 22));
+        usage.scoped.push(Scoped {
+            key: "fable".into(),
+            name: "Fable".into(),
+            group: "weekly".into(),
+            meter: at(91.0),
+        });
+        let text = usage_text(&usage);
+        assert_eq!(strip(&text), "session 39% · week 32% · fable 91%");
+        // Close to the limit it is red, like the others.
+        assert!(text.contains("#[dim]fable #[nodim fg=red]91%"));
+        // Nothing known: nothing shown, and no room taken.
+        assert_eq!(usage_text(&Usage::default()), "");
+    }
+
+    /// A text without its tmux styles.
+    fn strip(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("#[") {
+            out.push_str(&rest[..at]);
+            rest = rest[at..].split_once(']').map_or("", |(_, after)| after);
+        }
+        out + rest
+    }
 
     fn tabs(names: &[&str], current: usize) -> Vec<Tab> {
         names

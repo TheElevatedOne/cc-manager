@@ -16,15 +16,17 @@ use cc_manager_core::{
     usage::{self, Usage},
 };
 use ratatui::{
-    DefaultTerminal,
+    DefaultTerminal, Frame,
     crossterm::{
         event::{
             self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
             EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
             MouseEvent, MouseEventKind,
         },
-        execute, terminal,
+        execute,
+        terminal::{self, BeginSynchronizedUpdate, EndSynchronizedUpdate},
     },
+    style::{Color, Modifier, Style},
     text::Line,
 };
 use std::{
@@ -371,8 +373,9 @@ struct App {
     list_top: std::cell::Cell<u16>,
     list_rows: std::cell::Cell<u16>,
     quit: bool,
-    /// The terminal was already given back (quit from inside a session).
-    left_screen: bool,
+    /// The screen holds something else than the last frame of the dashboard, a
+    /// session for one: the next frame is drawn whole.
+    repaint: bool,
 }
 
 impl App {
@@ -605,18 +608,25 @@ impl App {
     }
 
     /// Hand the terminal to tmux until the user comes back from the sessions.
-    fn enter(&mut self, term: &mut DefaultTerminal, key: &str) {
+    fn enter(&mut self, key: &str) {
         self.attention.remove(key);
         self.shared.paused.store(true, Relaxed);
-        leave_screen();
-        let result = ops::open(&self.cfg, &self.exe, key);
+        // The terminal stays on this screen with the dashboard on it: tmux draws the
+        // session over it, and the dashboard later draws over the session. Leaving
+        // the screen in between would show the shell under it for a frame.
+        let _ = execute!(
+            std::io::stdout(),
+            DisableMouseCapture,
+            DisableBracketedPaste
+        );
+        let result = ops::open(&self.cfg, &self.exe, key, false);
         if matches!(result, Ok((ops::Left::Quit, _))) {
             // Asked from inside a session: leave the manager, keep the sessions.
             self.quit = true;
-            self.left_screen = true;
             return;
         }
-        *term = enter_screen();
+        let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
+        self.repaint = true;
         self.shared.paused.store(false, Relaxed);
         self.shared.refresh.store(true, Relaxed);
         self.shared.refresh_usage.store(true, Relaxed);
@@ -693,7 +703,7 @@ impl App {
         self.rearrange();
     }
 
-    fn enter_index(&mut self, term: &mut DefaultTerminal, index: usize) {
+    fn enter_index(&mut self, index: usize) {
         let Some(session) = self.sessions.get(index) else {
             return;
         };
@@ -720,19 +730,19 @@ impl App {
             };
             return;
         }
-        self.enter(term, &key);
+        self.enter(&key);
     }
 
-    fn enter_manager(&mut self, term: &mut DefaultTerminal) {
+    fn enter_manager(&mut self) {
         let found = self
             .sessions
             .iter()
             .position(|s| s.is_manager(&self.cfg, &self.state));
         if let Some(index) = found {
-            return self.enter_index(term, index);
+            return self.enter_index(index);
         }
         match ops::start_manager(&self.cfg, &self.state, &self.exe, self.session_size()) {
-            Ok(name) => self.enter(term, &format!("managed:{name}")),
+            Ok(name) => self.enter(&format!("managed:{name}")),
             Err(e) => self.error(e),
         }
     }
@@ -769,9 +779,9 @@ impl App {
         self.rearrange();
     }
 
-    fn run_action(&mut self, term: &mut DefaultTerminal, action: Action) {
+    fn run_action(&mut self, action: Action) {
         let key = match &action {
-            Action::Open(key) => return self.enter(term, &key.clone()),
+            Action::Open(key) => return self.enter(&key.clone()),
             Action::Close(key) | Action::TakeOver(key) | Action::Restart(key) => key.clone(),
             Action::Restore | Action::Forget => {
                 let result = match action {
@@ -845,7 +855,7 @@ impl App {
         self.shared.refresh.store(true, Relaxed);
     }
 
-    fn submit_new(&mut self, term: &mut DefaultTerminal, form: &NewForm) -> bool {
+    fn submit_new(&mut self, form: &NewForm) -> bool {
         let Some(cwd) = form.directory() else {
             self.error("no such directory");
             return false;
@@ -884,7 +894,7 @@ impl App {
                 self.pending_select = Some(format!("managed:{name}"));
                 self.shared.refresh.store(true, Relaxed);
                 if form.open {
-                    self.enter(term, &format!("managed:{name}"));
+                    self.enter(&format!("managed:{name}"));
                 }
                 true
             }
@@ -895,7 +905,7 @@ impl App {
         }
     }
 
-    fn key_normal(&mut self, term: &mut DefaultTerminal, key: KeyEvent) {
+    fn key_normal(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // What no configuration changes: Ctrl+C, Esc, and a digit for a session.
         match key.code {
@@ -907,7 +917,7 @@ impl App {
             }
             KeyCode::Esc => return,
             KeyCode::Char(c @ '1'..='9') if key.modifiers.is_empty() => {
-                return self.enter_index(term, c as usize - '1' as usize);
+                return self.enter_index(c as usize - '1' as usize);
             }
             _ => {}
         }
@@ -947,19 +957,19 @@ impl App {
                     return;
                 };
                 match ops::show_shell(&self.cfg, &session) {
-                    Ok(()) => self.enter(term, &session.key),
+                    Ok(()) => self.enter(&session.key),
                     Err(e) => self.error(e),
                 }
             }
             Act::First => self.select(0),
             Act::Last => self.select(isize::MAX),
-            Act::Open => self.enter_index(term, self.selected),
+            Act::Open => self.enter_index(self.selected),
             Act::New => {
                 let mut form = Box::new(NewForm::new(&self.cfg));
                 form.look(&self.sessions);
                 self.mode = Mode::New(form);
             }
-            Act::OpenManager => self.enter_manager(term),
+            Act::OpenManager => self.enter_manager(),
             Act::MakeManager => self.toggle_manager(),
             Act::Preview => self.show_preview = !self.show_preview,
             Act::Usage => {
@@ -1088,14 +1098,14 @@ impl App {
         }
     }
 
-    fn key_new(&mut self, term: &mut DefaultTerminal, key: KeyEvent, mut form: Box<NewForm>) {
+    fn key_new(&mut self, key: KeyEvent, mut form: Box<NewForm>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let text_field = matches!(form.field, 0 | 4);
         match key.code {
             KeyCode::Esc => return,
             KeyCode::Char('c') if ctrl => return,
             KeyCode::Enter => {
-                if self.submit_new(term, &form) {
+                if self.submit_new(&form) {
                     return;
                 }
             }
@@ -1155,14 +1165,14 @@ impl App {
         self.mode = Mode::New(form);
     }
 
-    fn key(&mut self, term: &mut DefaultTerminal, key: KeyEvent) {
+    fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match std::mem::replace(&mut self.mode, Mode::Normal) {
-            Mode::Normal => self.key_normal(term, key),
+            Mode::Normal => self.key_normal(key),
             Mode::Help => {}
             Mode::Confirm { text, yes, action } => match key.code {
-                KeyCode::Char('y' | 'Y' | '1') => self.run_action(term, action),
-                KeyCode::Enter if yes => self.run_action(term, action),
+                KeyCode::Char('y' | 'Y' | '1') => self.run_action(action),
+                KeyCode::Enter if yes => self.run_action(action),
                 KeyCode::Enter | KeyCode::Char('n' | 'N' | 'q' | '2') | KeyCode::Esc => {}
                 KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::Char('j' | 'k') => {
                     self.mode = Mode::Confirm {
@@ -1184,7 +1194,7 @@ impl App {
                     }
                     // Asked for from inside a session: back into it.
                     if let Some(key) = self.reopen.take() {
-                        self.enter(term, &key);
+                        self.enter(&key);
                     }
                 }
                 KeyCode::Char('c') if ctrl => self.reopen = None,
@@ -1200,7 +1210,7 @@ impl App {
                     self.mode = Mode::Input { title, buf, action };
                 }
             },
-            Mode::New(form) => self.key_new(term, key, form),
+            Mode::New(form) => self.key_new(key, form),
             Mode::Defaults {
                 field,
                 model,
@@ -1288,7 +1298,7 @@ impl App {
 
     /// The list follows the mouse: the wheel moves, a click selects, a click on the
     /// selected session opens it.
-    fn mouse(&mut self, term: &mut DefaultTerminal, mouse: MouseEvent) {
+    fn mouse(&mut self, mouse: MouseEvent) {
         if !matches!(self.mode, Mode::Normal) {
             return;
         }
@@ -1304,7 +1314,7 @@ impl App {
                     return;
                 }
                 if index == self.selected {
-                    self.enter_index(term, index);
+                    self.enter_index(index);
                 } else {
                     self.select(index as isize);
                 }
@@ -1350,14 +1360,18 @@ impl App {
             {
                 self.flash = None;
             }
-            term.draw(|frame| ui::draw(frame, self))?;
+            if std::mem::take(&mut self.repaint) {
+                draw_whole(term, |frame| ui::draw(frame, self))?;
+            } else {
+                term.draw(|frame| ui::draw(frame, self))?;
+            }
             if !event::poll(Duration::from_millis(100))? {
                 continue;
             }
             match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => self.key(term, key),
+                Event::Key(key) if key.kind == KeyEventKind::Press => self.key(key),
                 Event::Paste(text) => self.paste(&text),
-                Event::Mouse(mouse) => self.mouse(term, mouse),
+                Event::Mouse(mouse) => self.mouse(mouse),
                 _ => {}
             }
         }
@@ -1411,6 +1425,27 @@ fn enter_screen() -> DefaultTerminal {
     let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     let _ = term.clear();
     term
+}
+
+/// Draw a frame over a screen that holds something else, a session that was open:
+/// every cell is written, and the terminal shows the frame in one piece. The screen
+/// is not cleared first, which would show for a moment.
+fn draw_whole(term: &mut DefaultTerminal, draw: impl FnOnce(&mut Frame)) -> Result<()> {
+    // Only cells that changed since the last frame are written. A last frame that
+    // no cell of the dashboard is like makes that all of them.
+    let never = Style::new()
+        .fg(Color::Rgb(1, 2, 3))
+        .bg(Color::Rgb(3, 2, 1))
+        .add_modifier(Modifier::all());
+    for cell in &mut term.current_buffer_mut().content {
+        cell.set_symbol("\u{2593}").set_style(never);
+    }
+    term.swap_buffers();
+    let mut out = std::io::stdout();
+    let _ = execute!(out, BeginSynchronizedUpdate);
+    let drawn = term.draw(draw).map(|_| ());
+    let _ = execute!(out, EndSynchronizedUpdate);
+    Ok(drawn?)
 }
 
 fn leave_screen() {
@@ -1472,16 +1507,14 @@ pub fn run(cfg: Config) -> Result<()> {
         list_top: std::cell::Cell::new(0),
         list_rows: std::cell::Cell::new(0),
         quit: false,
-        left_screen: false,
+        repaint: false,
     };
     if let Err(e) = granted {
         app.error(e);
     }
     let mut term = enter_screen();
     let result = app.main_loop(&mut term, &rx);
-    if !app.left_screen {
-        leave_screen();
-    }
+    leave_screen();
     shared.quit.store(true, Relaxed);
     // Quitting never ends a session: say so, and how to get back.
     let running = Tmux::managed(&app.cfg).session_names().len();
