@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.3.0
+
+- Added: macOS, on Apple Silicon and Intel. The releases have a tarball for each. Notifications go to the
+  Notification Centre, the account token is read from the Keychain, and the manager service is a launchd
+  agent. Built and tested on GitHub's runners only, not on a real Mac yet.
+- Added: Windows, through WSL. The release has `cc-manager-<version>-windows-wsl-x86_64.zip`: the Linux
+  program built statically, `cc-manager.cmd`, which starts it from Windows Terminal, PowerShell or cmd, and
+  `install.ps1`, which puts both in place. It manages the sessions in WSL.
+- Added: the limit a plan has for single models, such as Fable, is shown beside session and week: in the
+  dashboard, in the bar of an open session and in `cc-manager usage`.
+- Added: the manager session is created in the dashboard (`G`, or `g` when there is none) or with
+  `cc-manager manager setup`: its name, its directory, its permission mode and Remote Control, which is on
+  unless you turn it off. It gets the right to run `cc-manager` and a skill that says how.
+- Added: the manager session as a service that starts at login and brings the session back when it ends
+  (`cc-manager manager service on`, or "Start at login" in the form): a systemd user service, on macOS a
+  launchd agent. Stopping it closes the manager session and nothing else.
+- Added: while a tab is dragged in the bar, the tab you hold and the place it lands are marked.
+- Changed: the names are the sessions' real names. Naming a tab renames the session in Claude Code
+  (`/rename`), so Remote Control shows it too, and every session is started under a name: the one given,
+  else the one its conversation had, else its directory's. `real_names = false` turns this off.
+- Changed: the usage endpoint is asked on its own clock, so the numbers no longer go stale while a status
+  line keeps its cache fresh.
+- Fixed: opening a session and switching between sessions flashed the terminal's own screen, a line
+  `[detached]` and an empty bar for a frame. The session is now drawn over the dashboard in one step, with
+  its tabs.
+- Fixed: `cc-manager attach` printed `[detached]` when the session was left.
+- Fixed: the bar of an open session waited for the usage request before it showed the tabs.
+
 ## 0.2.0
 
 - Added: every state of a session is shown: working, idle, done, failed with its exit code, and *needs you*

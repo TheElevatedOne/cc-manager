@@ -108,8 +108,8 @@ The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x8
 like `/usr`, built on Arch Linux:
 
 ```sh
-tar xf cc-manager-0.1.3-linux-x86_64.tar.gz
-sudo cp -a cc-manager-0.1.3-linux-x86_64/bin cc-manager-0.1.3-linux-x86_64/share /usr/local/
+tar xf cc-manager-0.3.0-linux-x86_64.tar.gz
+sudo cp -a cc-manager-0.3.0-linux-x86_64/bin cc-manager-0.3.0-linux-x86_64/share /usr/local/
 ```
 
 ### Building
@@ -135,8 +135,8 @@ make
 sudo make install            # to /usr/local
 ```
 
-Releases newer than 0.2.0 also have `cc-manager-<version>-macos-arm64.tar.gz` and `-macos-x86_64.tar.gz`,
-laid out like the Linux tarball. A downloaded binary is not signed: take the quarantine mark off before the
+The releases also have `cc-manager-<version>-macos-arm64.tar.gz` and `-macos-x86_64.tar.gz`, laid out like
+the Linux tarball. A downloaded binary is not signed: take the quarantine mark off before the
 first start with `xattr -d com.apple.quarantine bin/cc-manager`.
 
 ### Windows (WSL)
@@ -147,7 +147,7 @@ Code and tmux must be installed in WSL (`sudo apt install tmux`).
 Inside WSL it is an ordinary Linux program: build it as under [Building](#building), or use the Linux
 tarball, and run `cc-manager` in a WSL terminal.
 
-To start it from Windows Terminal, PowerShell or cmd as well, releases newer than 0.2.0 have
+To start it from Windows Terminal, PowerShell or cmd as well, the releases have
 `cc-manager-<version>-windows-wsl-x86_64.zip`: the program, built statically so that it runs in every
 distribution, a launcher and an install script. Unpack it and run:
 
