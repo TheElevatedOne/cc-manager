@@ -271,22 +271,40 @@ pub fn tilde(path: &str) -> String {
     path.to_string()
 }
 
+/// A directory of the XDG layout: what the variable names, else the usual place under the
+/// home directory. The same on every system, macOS too, as terminal programs there do.
+fn xdg(variable: &str, usual: &str) -> PathBuf {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| expand(usual))
+}
+
+/// `~/.config`
+pub fn config_home() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", "~/.config")
+}
+
+/// `~/.local/share`
+pub fn data_home() -> PathBuf {
+    xdg("XDG_DATA_HOME", "~/.local/share")
+}
+
+/// `~/.cache`
+pub fn cache_home() -> PathBuf {
+    xdg("XDG_CACHE_HOME", "~/.cache")
+}
+
 pub fn config_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| expand("~/.config"))
-        .join("cc-manager/config.toml")
+    config_home().join("cc-manager/config.toml")
 }
 
 pub fn state_dir() -> PathBuf {
-    dirs::state_dir()
-        .unwrap_or_else(|| expand("~/.local/state"))
-        .join("cc-manager")
+    xdg("XDG_STATE_HOME", "~/.local/state").join("cc-manager")
 }
 
 pub fn cache_dir() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(|| expand("~/.cache"))
-        .join("cc-manager")
+    cache_home().join("cc-manager")
 }
 
 /// The manager session: where it runs and how it is started.

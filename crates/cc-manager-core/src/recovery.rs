@@ -15,6 +15,7 @@ use crate::claude;
 use crate::config::{self, Config, State};
 use crate::ops::{self, Start, StartOptions};
 use crate::sessions::Session;
+use crate::sys::boot_id;
 
 /// What is needed to start a session again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,13 +76,6 @@ impl Restored {
 
 fn file() -> PathBuf {
     config::state_dir().join("sessions.json")
-}
-
-/// A new one for every start of the computer.
-fn boot_id() -> String {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .map(|id| id.trim().to_string())
-        .unwrap_or_default()
 }
 
 impl Record {

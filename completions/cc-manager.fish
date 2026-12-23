@@ -115,7 +115,7 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not _
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "start" -d 'Start the manager session when it is not running'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "stop" -d 'Close the manager session'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "run" -d 'Start the manager session and stay until it ends: what the service runs'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "service" -d 'The systemd user service that starts the manager session at login'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "service" -d 'The service that starts the manager session at login (systemd, on macOS launchd)'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and not __fish_seen_subcommand_from setup start stop run service help" -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s n -l name -d 'Its name: of the tab, in Claude Code and in Remote Control' -r
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s d -l dir -d 'Its directory; it is made when it is not there' -r -f -a "(__fish_complete_directories)"
@@ -128,7 +128,7 @@ bypass\t''"
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l remote-control -d 'Start it with Remote Control (the default) or without' -r -f -a "true\t''
 false\t''"
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l config -d 'Configuration file' -r -F
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l service -d 'Start it at login with a systemd user service'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l service -d 'Start it at login with a service (systemd user service, on macOS a launchd agent)'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -l no-start -d 'Do not start it now'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from setup" -s h -l help -d 'Print help'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from start" -l config -d 'Configuration file' -r -F
@@ -143,7 +143,7 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fis
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "start" -d 'Start the manager session when it is not running'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "stop" -d 'Close the manager session'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "run" -d 'Start the manager session and stay until it ends: what the service runs'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "service" -d 'The systemd user service that starts the manager session at login'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "service" -d 'The service that starts the manager session at login (systemd, on macOS launchd)'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand manager; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l config -d 'Configuration file' -r -F
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand usage" -l json -d 'Print JSON'
@@ -192,4 +192,4 @@ complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_s
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "start" -d 'Start the manager session when it is not running'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "stop" -d 'Close the manager session'
 complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "run" -d 'Start the manager session and stay until it ends: what the service runs'
-complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "service" -d 'The systemd user service that starts the manager session at login'
+complete -c cc-manager -n "__fish_cc_manager_using_subcommand help; and __fish_seen_subcommand_from manager" -f -a "service" -d 'The service that starts the manager session at login (systemd, on macOS launchd)'

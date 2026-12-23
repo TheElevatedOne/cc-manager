@@ -166,7 +166,13 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
     let mut out: Vec<Session> = Vec::new();
     let mut used_panes: Vec<String> = Vec::new();
     for session in live {
-        let host = match claude::proc_tmux(session.pid) {
+        // Where the environment of the process cannot be read, a pane of the manager
+        // that runs this very process says the same.
+        let place = claude::proc_tmux(session.pid).or_else(|| {
+            let pane = panes.iter().find(|p| p.pid == session.pid)?;
+            Some((own_socket.clone(), pane.pane.clone()))
+        });
+        let host = match place {
             Some((socket, pane)) => {
                 let socket = socket.canonicalize().unwrap_or(socket);
                 if socket == own_socket {

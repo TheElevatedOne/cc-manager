@@ -285,7 +285,7 @@ fn write_all(fd: RawFd, mut data: &[u8]) -> io::Result<()> {
 
 pub(crate) fn window_size(fd: RawFd) -> io::Result<libc::winsize> {
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    check(unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) })?;
+    check(unsafe { libc::ioctl(fd, libc::TIOCGWINSZ as _, &mut size) })?;
     Ok(size)
 }
 
@@ -320,8 +320,9 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
-            &size,
+            std::ptr::null_mut(),
+            // macOS wants it mutable and does not change it.
+            std::ptr::from_ref(&size).cast_mut(),
         )
     })?;
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
@@ -332,7 +333,7 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
     unsafe {
         command.pre_exec(|| {
             check(libc::setsid())?;
-            check(libc::ioctl(0, libc::TIOCSCTTY, 0))?;
+            check(libc::ioctl(0, libc::TIOCSCTTY as _, 0))?;
             Ok(())
         });
     }
@@ -389,7 +390,7 @@ pub fn status(mut command: Command) -> io::Result<ExitStatus> {
         if fds[2].revents != 0 {
             while read(resized.as_raw_fd(), &mut buf).is_ok_and(|n| n > 0) {}
             if let Ok(size) = window_size(0) {
-                unsafe { libc::ioctl(master_fd, libc::TIOCSWINSZ, &size) };
+                unsafe { libc::ioctl(master_fd, libc::TIOCSWINSZ as _, &size) };
             }
         }
         if fds[1].revents != 0 {

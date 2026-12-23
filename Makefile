@@ -23,12 +23,16 @@ completions: build
 	$(bin) completions zsh > completions/_cc-manager
 	$(bin) completions fish > completions/cc-manager.fish
 
+# Written without `install -D`, which the install of macOS does not have.
+share = $(DESTDIR)$(PREFIX)/share
 install:
-	install -Dm755 $(bin) $(DESTDIR)$(PREFIX)/bin/cc-manager
-	install -Dm644 completions/cc-manager.bash $(DESTDIR)$(PREFIX)/share/bash-completion/completions/cc-manager
-	install -Dm644 completions/_cc-manager $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_cc-manager
-	install -Dm644 completions/cc-manager.fish $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/cc-manager.fish
-	install -Dm644 data/config.example.toml data/tmux.example.conf -t $(doc)
+	install -d $(DESTDIR)$(PREFIX)/bin $(share)/bash-completion/completions \
+		$(share)/zsh/site-functions $(share)/fish/vendor_completions.d $(doc)
+	install -m755 $(bin) $(DESTDIR)$(PREFIX)/bin/cc-manager
+	install -m644 completions/cc-manager.bash $(share)/bash-completion/completions/cc-manager
+	install -m644 completions/_cc-manager $(share)/zsh/site-functions/_cc-manager
+	install -m644 completions/cc-manager.fish $(share)/fish/vendor_completions.d/cc-manager.fish
+	install -m644 data/config.example.toml data/tmux.example.conf $(doc)
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/cc-manager

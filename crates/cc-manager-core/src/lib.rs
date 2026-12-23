@@ -14,6 +14,7 @@ pub mod screen;
 pub mod service;
 pub mod sessions;
 pub mod status;
+pub mod sys;
 pub mod tmux;
 pub mod usage;
 

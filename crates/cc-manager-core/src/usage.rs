@@ -79,7 +79,13 @@ fn parse_time(value: &serde_json::Value) -> Option<i64> {
 /// Claude Code owns the credentials file.
 pub fn fetch_oauth() -> Result<Usage> {
     let path = claude::claude_dir().join(".credentials.json");
-    let text = fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
+    // On macOS Claude Code keeps them in the Keychain; the file is there on Linux.
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => crate::sys::keychain_credentials()
+            .ok_or(error)
+            .with_context(|| format!("{}", path.display()))?,
+    };
     let creds: serde_json::Value = serde_json::from_str(&text)?;
     let oauth = &creds["claudeAiOauth"];
     let token = oauth["accessToken"]
@@ -209,7 +215,7 @@ fn parse(json: &serde_json::Value) -> Result<Usage> {
 
 /// Read the files a status line script caches.
 pub fn from_statusline_cache() -> Option<Usage> {
-    let dir = dirs::cache_dir()?.join("claude-statusline");
+    let dir = config::cache_home().join("claude-statusline");
     let read = |name: &str| -> Option<(Meter, i64)> {
         let text = fs::read_to_string(dir.join(name)).ok()?;
         let mut parts = text.split_whitespace();

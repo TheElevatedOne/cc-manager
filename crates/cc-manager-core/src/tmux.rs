@@ -5,7 +5,6 @@ use crate::config::Config;
 use anyhow::{Result, bail};
 use std::{
     ffi::OsStr,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -91,10 +90,7 @@ impl Tmux {
                     .filter(|d| !d.is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("/tmp"));
-                let uid = std::fs::metadata("/proc/self")
-                    .map(|m| m.uid())
-                    .unwrap_or(0);
-                tmp.join(format!("tmux-{uid}")).join(name)
+                tmp.join(format!("tmux-{}", crate::sys::uid())).join(name)
             }
         }
     }

@@ -10,6 +10,10 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -263,9 +267,7 @@ pub fn start_manager(
 
 /// Where the manager session lives when no directory is named.
 pub fn default_manager_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| config::expand("~/.local/share"))
-        .join("cc-manager/manager")
+    config::data_home().join("cc-manager/manager")
 }
 
 /// What to set up of the manager session; `None` leaves a thing as it is.
@@ -338,8 +340,20 @@ pub fn run_manager(cfg: &Config, exe: &Path) -> Result<()> {
         let name = start_manager(cfg, &State::load(), exe, None)?;
         println!("started the manager session {name}");
     }
+    // Asked to end (launchd has no other way to stop a service, and `systemctl stop`
+    // says it too): the manager session goes with the service, and only it.
+    let asked_to_end = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(libc::SIGTERM, asked_to_end.clone())?;
     loop {
-        std::thread::sleep(Duration::from_secs(3));
+        for _ in 0..15 {
+            if asked_to_end.load(Ordering::Relaxed) {
+                return match manager_session(cfg) {
+                    Some(session) => close(cfg, &session),
+                    None => Ok(()),
+                };
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
         match manager_session(cfg) {
             None => bail!("the manager session has ended"),
             Some(session) if session.dead => {
@@ -356,17 +370,13 @@ pub fn run_manager(cfg: &Config, exe: &Path) -> Result<()> {
     }
 }
 
-fn alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
-}
-
 /// Ask a process to exit and wait until it has.
 fn terminate(pid: u32) -> Result<()> {
     Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .status()?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(pid) {
+    while crate::sys::alive(pid) {
         if Instant::now() > deadline {
             bail!("process {pid} did not exit");
         }

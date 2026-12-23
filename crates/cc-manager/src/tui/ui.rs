@@ -787,7 +787,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     4,
                     "Start at login",
                     on_off(form.service),
-                    "a systemd user service; it also brings the session back",
+                    &format!(
+                        "a {}; it also brings the session back",
+                        cc_manager_core::service::kind()
+                    ),
                 ),
                 Line::from(""),
                 Line::styled(

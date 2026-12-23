@@ -12,6 +12,7 @@ use crate::{
     recovery,
     sessions::{self, Host, Session},
     status::Phase,
+    sys::{self, Urgency},
     tmux::Tmux,
 };
 use anyhow::Result;
@@ -237,21 +238,12 @@ pub fn send(cfg: &NotifyConfig, note: &Note) {
             Kind::Failed | Kind::Ended => "dialog-error",
         };
         let urgency = match note.kind {
-            Kind::NeedsYou | Kind::Failed => "normal",
-            Kind::Finished | Kind::Ended => "low",
+            Kind::NeedsYou | Kind::Failed => Urgency::Normal,
+            Kind::Finished | Kind::Ended => Urgency::Low,
         };
         // A newer note about a session replaces the older one.
         let tag = format!("cc-manager-{}", note.key);
-        let mut command = Command::new("notify-send");
-        command
-            .args(["-a", "CC Manager", "-i", icon, "-u", urgency])
-            .args([
-                "-h",
-                &format!("string:x-canonical-private-synchronous:{tag}"),
-            ])
-            .args(["-h", &format!("string:x-dunst-stack-tag:{tag}")])
-            .args(["--", &title, &body]);
-        run_detached(command);
+        run_detached(sys::notification(&title, &body, icon, urgency, &tag));
     }
     if !cfg.command.trim().is_empty() {
         let mut command = Command::new("sh");

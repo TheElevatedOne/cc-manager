@@ -46,7 +46,7 @@ enum ManagerCmd {
         /// Start it with Remote Control (the default) or without
         #[arg(long, value_name = "ON", num_args = 0..=1, default_missing_value = "true")]
         remote_control: Option<bool>,
-        /// Start it at login with a systemd user service
+        /// Start it at login with a service (systemd user service, on macOS a launchd agent)
         #[arg(long)]
         service: bool,
         /// Do not start it now
@@ -59,7 +59,7 @@ enum ManagerCmd {
     Stop,
     /// Start the manager session and stay until it ends: what the service runs
     Run,
-    /// The systemd user service that starts the manager session at login
+    /// The service that starts the manager session at login (systemd, on macOS launchd)
     Service {
         #[arg(value_enum, default_value = "status")]
         action: ServiceAction,
@@ -389,7 +389,7 @@ fn print_setup(cfg: &Config, setup: &config::ManagerSetup) {
                     "not enabled"
                 },
                 if active { "running" } else { "not running" },
-                if service.lingering || !enabled {
+                if service.lingering || !enabled || !service.can_linger {
                     ""
                 } else {
                     " (at boot too after `loginctl enable-linger`)"

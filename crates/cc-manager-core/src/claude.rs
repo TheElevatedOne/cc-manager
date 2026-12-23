@@ -77,21 +77,7 @@ pub fn kept_args(words: &[String]) -> Vec<String> {
 
 /// The options a running Claude Code was started with that are kept when it is started again.
 pub fn launch_args(pid: u32) -> Vec<String> {
-    let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
-        return Vec::new();
-    };
-    let words: Vec<String> = raw
-        .split(|byte| *byte == 0)
-        .map(|word| String::from_utf8_lossy(word).into_owned())
-        .collect();
-    kept_args(&words)
-}
-
-/// Start time of a process (field 22 of `/proc/<pid>/stat`), `None` when it is gone.
-fn proc_start(pid: u32) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19).map(str::to_string)
+    kept_args(&crate::sys::process_args(pid))
 }
 
 /// Interactive Claude Code sessions that are running right now.
@@ -112,10 +98,7 @@ pub fn live_sessions() -> Vec<LiveSession> {
             continue;
         };
         // The file outlives a crashed process, and the pid may have been reused since.
-        let Some(start) = proc_start(session.pid) else {
-            continue;
-        };
-        if session.proc_start.as_ref().is_some_and(|s| *s != start) {
+        if !crate::sys::same_process(session.pid, session.proc_start.as_deref()) {
             continue;
         }
         if session.kind.as_deref().is_some_and(|k| k != "interactive") {
@@ -128,10 +111,9 @@ pub fn live_sessions() -> Vec<LiveSession> {
 
 /// The tmux socket and pane a process runs in, from its environment.
 pub fn proc_tmux(pid: u32) -> Option<(PathBuf, String)> {
-    let env = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let env = crate::sys::process_env(pid)?;
     let (mut socket, mut pane) = (None, None);
-    for var in env.split(|b| *b == 0) {
-        let var = String::from_utf8_lossy(var);
+    for var in &env {
         if let Some(v) = var.strip_prefix("TMUX=") {
             socket = v.split(',').next().map(PathBuf::from);
         } else if let Some(v) = var.strip_prefix("TMUX_PANE=") {
