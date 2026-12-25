@@ -108,8 +108,8 @@ The [releases](https://github.com/TheElevatedOne/cc-manager/releases) have an x8
 like `/usr`, built on Arch Linux:
 
 ```sh
-tar xf cc-manager-0.3.0-linux-x86_64.tar.gz
-sudo cp -a cc-manager-0.3.0-linux-x86_64/bin cc-manager-0.3.0-linux-x86_64/share /usr/local/
+tar xf cc-manager-0.3.1-linux-x86_64.tar.gz
+sudo cp -a cc-manager-0.3.1-linux-x86_64/bin cc-manager-0.3.1-linux-x86_64/share /usr/local/
 ```
 
 ### Building
