@@ -12,8 +12,12 @@ use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
-    /// In the manager's own tmux server.
-    Managed { session: String, pane: String },
+    /// In the manager's own tmux server, whose process is `server`.
+    Managed {
+        session: String,
+        pane: String,
+        server: u32,
+    },
     /// In another tmux server; can be entered, but was not started here.
     Tmux {
         socket: PathBuf,
@@ -22,6 +26,9 @@ pub enum Host {
     },
     /// In a plain terminal; visible, but cannot be entered.
     External,
+    /// Nowhere: it does not run any more, and is remembered until the user starts it
+    /// again or forgets it. `until` is when it last ran, Unix seconds.
+    Saved { id: String, until: Option<u64> },
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +61,9 @@ pub struct Session {
 impl Session {
     /// What the session is doing.
     pub fn phase(&self) -> Phase {
+        if self.saved().is_some() {
+            return Phase::Stopped;
+        }
         match &self.live {
             Some(live) => {
                 match Phase::from_report(live.status.as_deref(), live.waiting_for.as_deref()) {
@@ -102,26 +112,44 @@ impl Session {
             Host::Managed { .. } => "managed",
             Host::Tmux { .. } => "tmux",
             Host::External => "external",
+            Host::Saved { .. } => "",
+        }
+    }
+
+    /// The id of its conversation when it is one that does not run and is remembered.
+    pub fn saved(&self) -> Option<&str> {
+        match &self.host {
+            Host::Saved { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The id and the directory of its conversation, once it is known.
+    pub fn conversation(&self) -> Option<(&str, &str)> {
+        match (&self.live, &self.host) {
+            (Some(live), _) => Some((&live.session_id, &live.cwd)),
+            (None, Host::Saved { id, .. }) => Some((id, &self.cwd)),
+            _ => None,
         }
     }
 
     /// The tmux server, session and pane, when the session runs in tmux.
     pub fn tmux(&self, cfg: &Config) -> Option<(Tmux, &str, &str)> {
         match &self.host {
-            Host::Managed { session, pane } => Some((Tmux::managed(cfg), session, pane)),
+            Host::Managed { session, pane, .. } => Some((Tmux::managed(cfg), session, pane)),
             Host::Tmux {
                 socket,
                 session,
                 pane,
             } => Some((Tmux::at(socket), session, pane)),
-            Host::External => None,
+            Host::External | Host::Saved { .. } => None,
         }
     }
 
     pub fn tmux_session(&self) -> Option<&str> {
         match &self.host {
             Host::Managed { session, .. } | Host::Tmux { session, .. } => Some(session),
-            Host::External => None,
+            Host::External | Host::Saved { .. } => None,
         }
     }
 
@@ -138,6 +166,9 @@ impl Session {
 
     /// Milliseconds since the epoch of the last status change.
     pub fn last_change(&self) -> Option<u64> {
+        if let Host::Saved { until, .. } = &self.host {
+            return until.map(|seconds| seconds * 1000);
+        }
         let live = self.live.as_ref()?;
         live.status_updated_at
             .or(live.updated_at)
@@ -187,6 +218,7 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
                         Some(p) => Host::Managed {
                             session: p.session.clone(),
                             pane,
+                            server: p.server,
                         },
                         None => Host::External,
                     }
@@ -218,7 +250,7 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
         let key = match &host {
             Host::Managed { session, .. } => format!("managed:{session}"),
             Host::Tmux { socket, pane, .. } => format!("tmux:{}:{pane}", socket.display()),
-            Host::External => format!("pid:{}", session.pid),
+            Host::External | Host::Saved { .. } => format!("pid:{}", session.pid),
         };
         if let Host::Managed { pane, .. } | Host::Tmux { pane, .. } = &host {
             let id = format!("{key}{pane}");
@@ -283,6 +315,7 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             host: Host::Managed {
                 session: pane.session,
                 pane: pane.pane,
+                server: pane.server,
             },
             live: None,
             cwd: pane.cwd,
@@ -293,19 +326,24 @@ pub fn discover(cfg: &Config) -> Vec<Session> {
             screen_mode: None,
         });
     }
-    if !cfg.only_dirs.is_empty() {
-        let real = |p: std::path::PathBuf| p.canonicalize().unwrap_or(p);
-        let dirs: Vec<std::path::PathBuf> = cfg
-            .only_dirs
-            .iter()
-            .map(|d| real(crate::config::expand(d)))
-            .collect();
-        out.retain(|s| {
-            let cwd = real(std::path::PathBuf::from(&s.cwd));
-            dirs.iter().any(|dir| cwd.starts_with(dir))
-        });
-    }
+    let wanted = scope(cfg);
+    out.retain(|s| wanted(&s.cwd));
     out
+}
+
+/// Tells whether the sessions of a directory are among the ones the configuration
+/// wants to see (`only_dirs`).
+pub fn scope(cfg: &Config) -> impl Fn(&str) -> bool + use<> {
+    let real = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    let dirs: Vec<PathBuf> = cfg
+        .only_dirs
+        .iter()
+        .map(|d| real(crate::config::expand(d)))
+        .collect();
+    move |cwd| {
+        let inside = |cwd: PathBuf| dirs.iter().any(|dir| cwd.starts_with(dir));
+        dirs.is_empty() || inside(real(PathBuf::from(cwd)))
+    }
 }
 
 /// Fill in only the permission mode of every session, without the other numbers.
@@ -369,8 +407,14 @@ pub fn arrange(sessions: &mut [Session], cfg: &Config, state: &State) {
         }
     }
     sessions.sort_by_cached_key(|s| {
+        // The ones that do not run follow, in the order they come in: that of the
+        // tabs they had.
+        if s.saved().is_some() {
+            return (true, true, 0, 0, String::new());
+        }
         let place = state.order.iter().position(|k| *k == s.key);
         (
+            false,
             !s.is_manager(cfg, state),
             place.unwrap_or(usize::MAX),
             s.started,
@@ -383,7 +427,7 @@ pub fn arrange(sessions: &mut [Session], cfg: &Config, state: &State) {
 pub fn movable(sessions: &[Session], cfg: &Config, state: &State) -> Vec<String> {
     sessions
         .iter()
-        .filter(|s| !s.is_manager(cfg, state))
+        .filter(|s| s.saved().is_none() && !s.is_manager(cfg, state))
         .map(|s| s.key.clone())
         .collect()
 }
@@ -450,7 +494,7 @@ pub fn find_in_tmux<'a>(
             Host::Tmux {
                 socket, session, ..
             } => real(socket) == wanted && session == name,
-            Host::External => false,
+            Host::External | Host::Saved { .. } => false,
         })
         .ok_or_else(|| anyhow::anyhow!("no session runs in tmux session '{name}'"))
 }
@@ -465,10 +509,12 @@ impl StatsCache {
     pub fn fill(&mut self, sessions: &mut [Session]) {
         let mut seen = Vec::new();
         for session in sessions.iter_mut() {
-            let Some(live) = &session.live else { continue };
-            let id = live.session_id.clone();
+            let Some((id, cwd)) = session.conversation() else {
+                continue;
+            };
+            let id = id.to_string();
             if !self.trackers.contains_key(&id) {
-                let Some(path) = claude::transcript_path(&id, &live.cwd) else {
+                let Some(path) = claude::transcript_path(&id, cwd) else {
                     continue;
                 };
                 self.trackers.insert(id.clone(), SessionTracker::new(path));
@@ -493,9 +539,8 @@ pub fn find<'a>(sessions: &'a [Session], query: &str) -> Result<&'a Session> {
                 || s.name.to_lowercase() == q
                 || s.own_name.to_lowercase() == q
                 || basename(&s.cwd).to_lowercase() == q
-                || s.live.as_ref().is_some_and(|l| {
-                    l.pid.to_string() == q || (q.len() >= 6 && l.session_id.starts_with(&q))
-                })
+                || s.live.as_ref().is_some_and(|l| l.pid.to_string() == q)
+                || (q.len() >= 6 && s.conversation().is_some_and(|(id, _)| id.starts_with(&q)))
         })
         .collect();
     let matches = if exact.is_empty() {

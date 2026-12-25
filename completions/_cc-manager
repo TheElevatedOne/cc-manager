@@ -303,6 +303,7 @@ _arguments "${_arguments_options[@]}" : \
 '(--list)--forget[Forget them; their conversations stay on disk]' \
 '-h[Print help]' \
 '--help[Print help]' \
+'*::sessions -- Only these, by name, directory or the start of the id; without one, all of them:_default' \
 && ret=0
 ;;
 (guide)
@@ -497,7 +498,7 @@ _cc-manager_commands() {
 'peek:Print the screen of a session' \
 'manager:Show the manager session, make a session the manager, or set one up' \
 'usage:Show the usage limits of the account' \
-'restore:Start the sessions again that were open when the computer went down' \
+'restore:Start the sessions again that ended without you\: in a crash, a restart, a power cut' \
 'guide:Print how an agent runs the sessions with cc-manager; the manager session is told this' \
 'hook:Called by Claude Code in the manager session' \
 'status-line:Print the session tabs for the tmux status bar' \
@@ -549,7 +550,7 @@ _cc-manager__subcmd__help_commands() {
 'peek:Print the screen of a session' \
 'manager:Show the manager session, make a session the manager, or set one up' \
 'usage:Show the usage limits of the account' \
-'restore:Start the sessions again that were open when the computer went down' \
+'restore:Start the sessions again that ended without you\: in a crash, a restart, a power cut' \
 'guide:Print how an agent runs the sessions with cc-manager; the manager session is told this' \
 'hook:Called by Claude Code in the manager session' \
 'status-line:Print the session tabs for the tmux status bar' \

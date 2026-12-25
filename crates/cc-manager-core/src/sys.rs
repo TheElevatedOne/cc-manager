@@ -51,6 +51,26 @@ fn start_time(_pid: u32) -> Option<String> {
     None
 }
 
+/// The process that started this one, such as the shell of the terminal it was typed
+/// in. None when that has ended: the system's first process takes over what it leaves.
+#[cfg(not(target_os = "macos"))]
+pub fn parent(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name of the program, in brackets, can hold spaces and brackets itself.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let parent = rest.split_whitespace().nth(1)?.parse().ok()?;
+    // With systemd it is the one of the user, under WSL a further `init`.
+    let name = std::fs::read_to_string(format!("/proc/{parent}/comm")).unwrap_or_default();
+    let first = parent <= 1 || name.starts_with("systemd") || name.starts_with("init");
+    (!first).then_some(parent)
+}
+
+#[cfg(target_os = "macos")]
+pub fn parent(pid: u32) -> Option<u32> {
+    let out = output("ps", &["-o", "ppid=", "-p", &pid.to_string()])?;
+    out.trim().parse().ok().filter(|parent| *parent > 1)
+}
+
 /// The command line of a process, word by word; empty when it cannot be read.
 pub fn process_args(pid: u32) -> Vec<String> {
     process(pid).map(|(args, _)| args).unwrap_or_default()
@@ -278,6 +298,7 @@ mod tests {
         let args = process_args(pid);
         let env = process_env(pid).unwrap_or_default();
         let (was_alive, same) = (alive(pid), same_process(pid, None));
+        let started_by = parent(pid);
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(
@@ -289,6 +310,8 @@ mod tests {
         assert!(env.contains(&"TMUX_PANE=%7".to_string()), "{env:?}");
         assert!(env.contains(&"TMUX=/tmp/tmux-0/test,1,0".to_string()));
         assert!(was_alive && same);
+        assert_eq!(started_by, Some(std::process::id()));
+        assert_eq!(parent(pid), None);
         assert!(!alive(pid));
         assert!(!same_process(pid, None));
         assert!(!alive(0));

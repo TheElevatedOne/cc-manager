@@ -68,20 +68,31 @@ struct Shared {
     refresh_usage: AtomicBool,
 }
 
+/// How often the sessions are noted while one of them has the terminal.
+const NOTED_EVERY: Duration = Duration::from_secs(10);
+
 fn session_worker(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>) {
     let mut stats = StatsCache::default();
     let interval = Duration::from_millis(cfg.refresh_ms.max(250));
     let mut last_full: Option<Instant> = None;
     let mut last_preview: Option<Instant> = None;
     let mut last_target: Option<PreviewTarget> = None;
+    let mut last_noted = Instant::now();
     while !shared.quit.load(Relaxed) {
         if shared.paused.load(Relaxed) {
+            // The sessions are noted all the same, for the case that they are lost
+            // while one of them is on the screen.
+            if last_noted.elapsed() >= NOTED_EVERY {
+                recovery::look(&cfg);
+                last_noted = Instant::now();
+            }
             thread::sleep(Duration::from_millis(100));
             continue;
         }
         if shared.refresh.swap(false, Relaxed) || last_full.is_none_or(|t| t.elapsed() >= interval)
         {
-            let mut list = sessions::discover(&cfg);
+            let mut list = recovery::look(&cfg);
+            last_noted = Instant::now();
             stats.fill(&mut list);
             sessions::read_screens(&cfg, &mut list);
             // A name given while its session was busy is told to it now.
@@ -138,7 +149,7 @@ enum Action {
     Open(String),
     /// Start the program of a failed session again.
     Restart(String),
-    /// Start the sessions again that were open when the computer went down.
+    /// Start all sessions again that do not run and are remembered.
     Restore,
     Forget,
 }
@@ -358,8 +369,6 @@ struct App {
     exe: PathBuf,
     shared: Arc<Shared>,
     sessions: Vec<Session>,
-    /// Sessions that were open when the computer went down.
-    lost: Vec<recovery::Saved>,
     loaded: bool,
     selected: usize,
     usage: Usage,
@@ -413,13 +422,12 @@ impl App {
     fn set_sessions(&mut self, mut list: Vec<Session>) {
         // The commands and the keys of the bar change the saved state too.
         self.state = State::load();
-        self.lost = recovery::observe(&self.cfg, &self.state, &list);
         self.pruner.run(&list);
         // A session that went by itself is told once.
         let gone: Vec<String> = self
             .all
             .iter()
-            .filter(|old| !list.iter().any(|s| s.key == old.key))
+            .filter(|old| old.saved().is_none() && !list.iter().any(|s| s.key == old.key))
             .filter(|old| !self.closing.remove(&old.key))
             .map(|old| old.name.clone())
             .collect();
@@ -655,7 +663,7 @@ impl App {
                     self.info("the session has ended");
                 }
                 if let ops::Left::Rename(tab) = &left {
-                    self.set_sessions(sessions::discover(&self.cfg));
+                    self.set_sessions(recovery::look(&self.cfg));
                     self.ask_name(tab);
                     self.reopen = self.current_tmux_key(&last);
                 }
@@ -704,7 +712,7 @@ impl App {
             Ok(false) => {}
             Err(e) => self.error(e),
         }
-        self.set_sessions(sessions::discover(&self.cfg));
+        self.set_sessions(recovery::look(&self.cfg));
     }
 
     /// Move the selected session among the tabs.
@@ -723,11 +731,43 @@ impl App {
         self.rearrange();
     }
 
+    /// The sessions that do not run and are remembered.
+    fn stopped(&self) -> impl Iterator<Item = &Session> {
+        self.all.iter().filter(|s| s.saved().is_some())
+    }
+
+    /// Start remembered sessions again: the ones with these ids, or all.
+    fn bring_back(&mut self, ids: Option<&[String]>) -> Option<String> {
+        let done = recovery::restore(&self.cfg, &self.exe, self.session_size(), ids);
+        self.shared.refresh.store(true, Relaxed);
+        match done {
+            Ok(done) => {
+                match done.failed.is_empty() {
+                    true => self.info(done.summary()),
+                    false => self.error(done.summary()),
+                }
+                let first = done.keys.into_iter().next();
+                self.pending_select = first.clone();
+                first
+            }
+            Err(e) => {
+                self.error(e);
+                None
+            }
+        }
+    }
+
     fn enter_index(&mut self, index: usize) {
         let Some(session) = self.sessions.get(index) else {
             return;
         };
         self.selected = index;
+        if let Some(id) = session.saved().map(str::to_string) {
+            if let Some(key) = self.bring_back(Some(&[id])) {
+                self.enter(&key);
+            }
+            return;
+        }
         if session.tmux(&self.cfg).is_none() {
             self.error("this session runs in another terminal: press t to take it over");
             return;
@@ -910,20 +950,16 @@ impl App {
         let key = match &action {
             Action::Open(key) => return self.enter(&key.clone()),
             Action::Close(key) | Action::TakeOver(key) | Action::Restart(key) => key.clone(),
-            Action::Restore | Action::Forget => {
-                let result = match action {
-                    Action::Restore => recovery::restore(&self.cfg, &self.exe, self.session_size())
-                        .map(|done| (done.summary(), !done.failed.is_empty())),
-                    _ => {
-                        recovery::forget().map(|count| (format!("forgot {count} sessions"), false))
-                    }
-                };
-                match result {
-                    Ok((text, true)) => self.error(text),
-                    Ok((text, false)) => self.info(text),
+            Action::Restore => {
+                self.bring_back(None);
+                return;
+            }
+            Action::Forget => {
+                match recovery::forget(&self.cfg, None) {
+                    Ok(1) => self.info("forgot 1 session"),
+                    Ok(count) => self.info(format!("forgot {count} sessions")),
                     Err(e) => self.error(e),
                 }
-                self.lost.clear();
                 self.shared.refresh.store(true, Relaxed);
                 return;
             }
@@ -932,6 +968,9 @@ impl App {
             return;
         };
         let result = match action {
+            Action::Close(_) if session.saved().is_some() => {
+                ops::close(&self.cfg, &session).map(|_| format!("forgot {}", session.name))
+            }
             Action::Close(_) => {
                 self.closing.insert(session.key.clone());
                 ops::close(&self.cfg, &session).map(|_| format!("closed {}", session.name))
@@ -1045,13 +1084,36 @@ impl App {
             }
             KeyCode::Esc => return,
             KeyCode::Char(c @ '1'..='9') if key.modifiers.is_empty() => {
-                return self.enter_index(c as usize - '1' as usize);
+                let index = c as usize - '1' as usize;
+                // Only the ones that run have a number.
+                if (self.sessions.get(index)).is_some_and(|s| s.saved().is_none()) {
+                    self.enter_index(index);
+                }
+                return;
             }
             _ => {}
         }
         let Some(act) = key_name(&key).and_then(|name| self.keymap.get(&name).copied()) else {
             return;
         };
+        let needs_it_running = match act {
+            Act::Send => self.marks.is_empty(),
+            Act::MoveDown
+            | Act::MoveUp
+            | Act::Name
+            | Act::Mute
+            | Act::Shell
+            | Act::MakeManager
+            | Act::TakeOver
+            | Act::Mark
+            | Act::Answer
+            | Act::Decline => true,
+            _ => false,
+        };
+        if needs_it_running && let Some(s) = self.current().filter(|s| s.saved().is_some()) {
+            let text = format!("{} does not run · enter starts it again", s.name);
+            return self.info(text);
+        }
         match act {
             Act::Quit => self.quit = true,
             Act::MoveDown => self.move_current(Place::Right),
@@ -1107,25 +1169,31 @@ impl App {
             }
             Act::Refresh => self.shared.refresh.store(true, Relaxed),
             Act::Help => self.mode = Mode::Help,
-            Act::Restore | Act::Forget if self.lost.is_empty() => {
-                let saved = recovery::Record::load().open.len();
-                let saved = match saved {
-                    1 => "1 running session is saved".to_string(),
-                    n => format!("{n} running sessions are saved"),
-                };
-                self.info(format!(
-                    "nothing to bring back yet · {saved} for the next restart"
-                ));
-            }
             Act::Restore | Act::Forget => {
                 let restore = act == Act::Restore;
-                let names: Vec<&str> = self.lost.iter().map(|s| s.title()).collect();
-                let (count, names) = (names.len(), names.join(", "));
+                // A session whose program has failed is started again too; it has its
+                // tab, so it is closed and not forgotten.
+                let failed =
+                    (self.all.iter()).filter(|s| restore && s.dead && recovery::of(s).is_some());
+                let names: Vec<&str> = (self.stopped().chain(failed))
+                    .map(|s| s.name.as_str())
+                    .collect();
+                if names.is_empty() {
+                    let text = match recovery::Record::load().open.len() {
+                        1 => "1 session is remembered and runs".to_string(),
+                        n => format!("{n} sessions are remembered and run"),
+                    };
+                    return self.info(text);
+                }
+                let sessions = match names.len() {
+                    1 => "1 session".to_string(),
+                    n => format!("{n} sessions"),
+                };
+                let names = names.join(", ");
                 self.mode = Mode::Confirm {
-                    text: if restore {
-                        format!("Bring back {count} sessions from before the restart? {names}")
-                    } else {
-                        format!("Forget {count} sessions from before the restart? {names}")
+                    text: match restore {
+                        true => format!("Start {sessions} again? {names}"),
+                        false => format!("Forget {sessions}? The conversations are kept. {names}"),
                     },
                     yes: restore,
                     action: if restore {
@@ -1137,7 +1205,10 @@ impl App {
             }
             Act::Close => {
                 let Some(s) = self.current() else { return };
-                let mut text = format!("Close {}?", s.name);
+                let mut text = match s.saved() {
+                    Some(_) => format!("Forget {}? Its conversation is kept.", s.name),
+                    None => format!("Close {}?", s.name),
+                };
                 if s.status() == "busy" {
                     text.push_str(" It is working right now.");
                 }
@@ -1615,7 +1686,6 @@ pub fn run(cfg: Config) -> Result<()> {
         exe,
         shared: shared.clone(),
         sessions: Vec::new(),
-        lost: Vec::new(),
         loaded: false,
         selected: 0,
         usage: Usage::default(),

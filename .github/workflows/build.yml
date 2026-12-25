@@ -1,6 +1,6 @@
 # Builds cc-manager on Arch Linux and on macOS (Apple Silicon and Intel), lints it, runs the
 # tests (one of them against a real tmux) and drives the command line through whole sessions
-# (tests/roundtrip.sh); on macOS the manager service is tried as a launchd agent too.
+# (tests/roundtrip.sh, tests/recovery.sh); on macOS the manager service is tried as a launchd agent too.
 # For Windows it builds the static Linux program that runs in WSL, packs it with a launcher and
 # an install script, and tries those on Windows with WSL.
 # Pushing a tag such as 0.1.0 also publishes a GitHub release with all of these; the Linux x86_64
@@ -75,6 +75,9 @@ jobs:
 
       - name: Command line round trip
         run: tests/roundtrip.sh target/release/cc-manager ci
+
+      - name: What becomes of sessions that end
+        run: tests/recovery.sh target/release/cc-manager ci-recovery
 
       - name: Package
         run: packaging/make-release-tarball.sh "${{ steps.version.outputs.version }}" x86_64
@@ -160,6 +163,9 @@ jobs:
       - name: Command line round trip
         run: tests/roundtrip.sh target/release/cc-manager ci
 
+      - name: What becomes of sessions that end
+        run: tests/recovery.sh target/release/cc-manager ci-recovery
+
       - name: The manager service (launchd agent)
         run: tests/service.sh target/release/cc-manager ci-service
 
@@ -205,6 +211,9 @@ jobs:
 
       - name: Command line round trip
         run: tests/roundtrip.sh target/x86_64-unknown-linux-musl/release/cc-manager ci
+
+      - name: What becomes of sessions that end
+        run: tests/recovery.sh target/x86_64-unknown-linux-musl/release/cc-manager ci-recovery
 
       - name: Package
         run: |

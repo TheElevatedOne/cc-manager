@@ -2,6 +2,7 @@
 
 use crate::{
     config::{self, Config, State},
+    recovery,
     sessions::{Host, Session},
     tmux::Tmux,
 };
@@ -101,11 +102,8 @@ fn start_name(
     (Some(dir_name(&opts.cwd)), opts.extra_args.clone())
 }
 
-/// Start a Claude Code session in the manager's tmux server. Returns the tmux session name.
-pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
-    if !opts.cwd.is_dir() {
-        bail!("{} is not a directory", opts.cwd.display());
-    }
+/// The command line a session is started with.
+fn command_line(cfg: &Config, opts: &StartOptions) -> Vec<String> {
     let mut argv = vec![cfg.claude_bin.clone()];
     argv.extend(cfg.default_args.iter().cloned());
     match &opts.start {
@@ -148,6 +146,15 @@ pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
         }
     }
     argv.extend(extra_args);
+    argv
+}
+
+/// Start a Claude Code session in the manager's tmux server. Returns the tmux session name.
+pub fn start(cfg: &Config, exe: &Path, opts: &StartOptions) -> Result<String> {
+    if !opts.cwd.is_dir() {
+        bail!("{} is not a directory", opts.cwd.display());
+    }
+    let argv = command_line(cfg, opts);
     let label = opts
         .name
         .clone()
@@ -706,16 +713,35 @@ pub fn restart(cfg: &Config, session: &Session) -> Result<()> {
     if !session.dead {
         bail!("{} is running", session.name)
     }
-    tmux.run(["respawn-pane", "-k", "-t", pane]).map(|_| ())
+    let mut args: Vec<String> = ["respawn-pane", "-k", "-t", pane]
+        .map(str::to_string)
+        .to_vec();
+    // On the conversation it had. The command it was started with may begin another.
+    if let Some(saved) = recovery::of(session) {
+        let opts = saved.options(cfg, None);
+        if opts.start != Start::New && opts.cwd.is_dir() {
+            args.extend(["-c".into(), saved.cwd.clone(), "--".into()]);
+            args.extend(command_line(cfg, &opts));
+        }
+    }
+    tmux.run(args).map(|_| ())
 }
 
-/// End a session. The conversation stays on disk and can be resumed.
+/// End a session, or forget one that does not run. The conversation stays on disk and
+/// can be resumed.
 pub fn close(cfg: &Config, session: &Session) -> Result<()> {
+    if let Some(id) = session.saved() {
+        return recovery::forget(cfg, Some(&[id.to_string()])).map(|_| ());
+    }
     match (&session.host, &session.live) {
         (Host::Managed { session: name, .. }, _) => Tmux::managed(cfg).kill_session(name),
         (_, Some(live)) => terminate(live.pid),
         _ => bail!("nothing to close"),
     }?;
+    recovery::ended(session)?;
+    if matches!(session.host, Host::Managed { .. }) {
+        Tmux::managed(cfg).end_when_empty();
+    }
     // Its place among the tabs and its name go with it.
     State::update(|state| state.forget(&session.key))
 }
@@ -734,7 +760,7 @@ pub fn take_over(
         bail!("session is not running")
     };
     terminate(live.pid)?;
-    start(
+    let started = start(
         cfg,
         exe,
         &StartOptions {
@@ -745,7 +771,12 @@ pub fn take_over(
             size,
             ..StartOptions::default()
         },
-    )
+    );
+    if started.is_err() {
+        // It was ended for this: it can still be brought back.
+        recovery::not_moved(&live.session_id)?;
+    }
+    started
 }
 
 #[cfg(test)]

@@ -132,16 +132,20 @@ fn header(frame: &mut Frame, area: Rect, app: &App) {
         }
         (None, at) => format!("{} · {}", usage.source, fmt::since(at)),
     };
-    let mut count = match app.all.len() {
+    let phases: Vec<Phase> = app.all.iter().map(Session::phase).collect();
+    let stopped = phases.iter().filter(|p| **p == Phase::Stopped).count();
+    let mut count = match phases.len() - stopped {
         _ if !app.loaded => String::new(),
         1 => "  1 session".into(),
         n => format!("  {n} sessions"),
     };
-    let phases: Vec<Phase> = app.all.iter().map(Session::phase).collect();
     let working = phases.iter().filter(|p| p.working()).count();
     let waiting = phases.iter().filter(|p| p.needs_you()).count();
     if working > 0 {
         count.push_str(&format!(" · {working} working"));
+    }
+    if stopped > 0 {
+        count.push_str(&format!(" · {stopped} not running"));
     }
     let needs = match waiting {
         0 => String::new(),
@@ -312,7 +316,7 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
             let marked = app.marks.contains(&s.key);
             let number = if marked {
                 "✓".to_string()
-            } else if i < 9 {
+            } else if i < 9 && s.saved().is_none() {
                 format!("{}.", i + 1)
             } else {
                 String::new()
@@ -352,7 +356,11 @@ fn table(frame: &mut Frame, area: Rect, app: &App) {
                 Cell::from(Span::styled(changed, dim())),
             ];
             let row = Row::new(shown(cells, &show));
-            if selected { row.bold() } else { row }
+            match (selected, s.saved()) {
+                (true, _) => row.bold(),
+                (false, Some(_)) => row.style(dim()),
+                (false, None) => row,
+            }
         })
         .collect();
     let widths: Vec<Constraint> = (0..12)
@@ -402,10 +410,14 @@ fn details(session: &Session) -> Vec<Line<'static>> {
         if let Some(version) = &live.version {
             parts.push(format!("claude {version}"));
         }
-        parts.push(format!(
-            "id {}",
-            &live.session_id[..live.session_id.len().min(8)]
-        ));
+    }
+    if let Some((id, _)) = session.conversation() {
+        parts.push(format!("id {}", id.get(..8).unwrap_or(id)));
+    }
+    if let (Some(_), Some(ms)) = (session.saved(), session.last_change()) {
+        parts.push(format!("ran until {}", fmt::since((ms / 1000) as i64)));
+    }
+    if let Some(live) = &session.live {
         parts.push(format!(
             "started {}",
             fmt::since((live.started_at / 1000) as i64)
@@ -438,6 +450,17 @@ fn preview(frame: &mut Frame, area: Rect, app: &App) {
     let Some(session) = app.current() else { return };
     let height = area.height as usize;
     let lines: Vec<Line> = match &app.preview {
+        _ if session.saved().is_some() => vec![
+            Line::from(""),
+            Line::styled(
+                "  ⎿  This session does not run. It was not closed: a crash, a restart or a power cut ended it.",
+                dim(),
+            ),
+            Line::styled(
+                "     Enter starts it again on its conversation · x forgets it, the conversation is kept.",
+                dim(),
+            ),
+        ],
         _ if session.tmux_session().is_none() => vec![
             Line::from(""),
             Line::styled(
@@ -490,11 +513,13 @@ fn footer(frame: &mut Frame, area: Rect, app: &App) {
             ),
             colour,
         ),
-        None if !app.lost.is_empty() => Line::styled(
-            format!(
-                "  ↺ {} sessions were open before the restart · b to bring them back · B to forget them",
-                app.lost.len()
-            ),
+        None if app.stopped().next().is_some() => Line::styled(
+            match app.stopped().count() {
+                1 => "  ↺ 1 session does not run · b starts it again · B forgets it".to_string(),
+                n => format!(
+                    "  ↺ {n} sessions do not run · b starts all of them again · B forgets all · enter and x do it for one"
+                ),
+            },
             colour,
         ),
         None => Line::styled(

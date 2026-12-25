@@ -56,10 +56,12 @@ pub struct Pane {
     pub exit: Option<i32>,
     /// A shell opened beside the session, not the session itself.
     pub shell: bool,
+    /// The process of the tmux server: another one after a crash or a restart.
+    pub server: u32,
 }
 
 // A pane whose program has exited has no current path: the directory of its session stands in.
-const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_dead_status}\t#{@cc-shell}\t#{?pane_current_path,#{pane_current_path},#{session_path}}";
+const PANE_FORMAT: &str = "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{session_created}\t#{session_attached}\t#{pane_dead}\t#{pane_dead_status}\t#{@cc-shell}\t#{pid}\t#{?pane_current_path,#{pane_current_path},#{session_path}}";
 
 /// Where [`Tmux::attach_command`] keeps its terminal overrides for the moment of
 /// the attach: an entry of its own, so that nothing of the user's is touched.
@@ -132,8 +134,43 @@ impl Tmux {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// Whether the server hosts a session.
     pub fn running(&self) -> bool {
-        self.socket_path().exists() && self.run(["list-sessions", "-F", "#{session_name}"]).is_ok()
+        self.socket_path().exists() && !self.session_names().is_empty()
+    }
+
+    /// The process of the server and every pane it has, dead ones too. None when no
+    /// server answers, which is something else than a server without panes.
+    pub fn roll_call(&self) -> Option<(u32, Vec<String>)> {
+        if !self.socket_path().exists() {
+            return None;
+        }
+        // One call, so that both are of the same moment. `list-panes -a` would fail on
+        // a server without sessions.
+        let out = self
+            .run([
+                "display-message",
+                "-p",
+                "#{pid}",
+                ";",
+                "list-sessions",
+                "-F",
+                "#{W:#{P:#{pane_id} }}",
+            ])
+            .ok()?;
+        let (server, panes) = out.split_once('\n')?;
+        Some((
+            server.trim().parse().ok()?,
+            panes.split_whitespace().map(str::to_string).collect(),
+        ))
+    }
+
+    /// Lets the server end when it hosts nothing. tmux itself decides, so a session
+    /// that starts at this moment keeps it.
+    pub fn end_when_empty(&self) {
+        if self.socket_path().exists() {
+            let _ = self.run(["if-shell", "-F", "#{S:x}", "", "set -s exit-empty on"]);
+        }
     }
 
     pub fn panes(&self) -> Vec<Pane> {
@@ -145,7 +182,7 @@ impl Tmux {
         };
         out.lines()
             .filter_map(|line| {
-                let mut f = line.splitn(9, '\t');
+                let mut f = line.splitn(10, '\t');
                 Some(Pane {
                     session: f.next()?.to_string(),
                     pane: f.next()?.to_string(),
@@ -155,6 +192,7 @@ impl Tmux {
                     dead: f.next()? == "1",
                     exit: f.next()?.parse().ok(),
                     shell: !matches!(f.next()?, "" | "0"),
+                    server: f.next()?.parse().unwrap_or(0),
                     cwd: f.next().unwrap_or("").to_string(),
                 })
             })
@@ -445,10 +483,14 @@ source-file -q {user_quoted}
     /// Apply the configuration to the running server. Safe to repeat.
     pub fn configure(&self, cfg: &Config, exe: &Path) -> Result<()> {
         self.write_conf(cfg, exe)?;
-        match &self.conf {
-            Some(conf) => self.configure_with(conf),
-            None => Ok(()),
-        }
+        let Some(conf) = &self.conf else {
+            return Ok(());
+        };
+        self.configure_with(conf)?;
+        // The server outlives its last session for a moment: that the session is gone
+        // from a server that is still there says that it was ended, not lost. Not in the
+        // file, which other tmux servers get too: a service may wait for theirs to end.
+        self.run(["set", "-s", "exit-empty", "off"]).map(|_| ())
     }
 
     /// Load a configuration file written by [`Tmux::write_conf`] into this server.

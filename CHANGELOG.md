@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.1
+
+- Changed: a session is remembered until you end it: by closing it, or by quitting Claude Code in it. Until now
+  the list held what ran at the last look, so a restart that closed the sessions one after another left an
+  empty one, and a crash of tmux or the terminal was not noticed at all. Now a session stays in the list after
+  a crash, a kill, a logout, a restart and a power cut, however many follow each other.
+- Added: sessions that do not run are rows in the dashboard, `not running`, with the time they last ran.
+  `enter` starts one again and opens it, `x` forgets it; `b` starts all, `B` forgets all.
+- Added: `cc-manager restore` takes names, to start or forget (`--forget`) only those. `cc-manager list` says
+  when there are sessions to start again.
+- Fixed: a session that could not be started again, or that failed right after it was, is no longer forgotten.
+- Fixed: a session whose program failed gets its own conversation back when it is started again, not a new one.
+- Fixed: a power cut could leave the saved lists empty on file systems such as XFS.
+
 ## 0.3.0
 
 - Added: macOS, on Apple Silicon and Intel. The releases have a tarball for each. Notifications go to the

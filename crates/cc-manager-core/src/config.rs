@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -368,6 +368,43 @@ pub enum Place {
     Onto(String),
 }
 
+/// Runs `change` while nobody else, process or thread, holds the lock of this name
+/// in the state directory.
+pub fn locked<T>(name: &str, change: impl FnOnce() -> Result<T>) -> Result<T> {
+    use std::os::fd::AsRawFd;
+    let dir = state_dir();
+    fs::create_dir_all(&dir)?;
+    let lock = fs::File::create(dir.join(name))?;
+    // SAFETY: flock on a descriptor this function owns; it is released when the
+    // file is closed at the end of the function.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    change()
+}
+
+/// Replaces a file in one step: a reader never sees half of it, and after a power cut
+/// it holds the old text or the new one. The text has to be on the disk before the
+/// name is, else some file systems (XFS) come back with an empty file.
+pub fn write_durably(file: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    let dir = file.parent().context("a file without a directory")?;
+    fs::create_dir_all(dir)?;
+    let mut part = file.as_os_str().to_owned();
+    part.push(format!(".{}", std::process::id()));
+    let mut out = fs::File::create(&part)?;
+    out.write_all(text.as_bytes())?;
+    out.sync_all()?;
+    drop(out);
+    fs::rename(&part, file)?;
+    // The new name lasts once its directory is written. Not every file system can be
+    // told to; the text is safe either way.
+    if let Ok(dir) = fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 impl State {
     pub fn load() -> State {
         fs::read_to_string(state_dir().join("state.json"))
@@ -376,32 +413,22 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// Write the file in one step, so a reader never sees half of it.
     pub fn save(&self) -> Result<()> {
-        let dir = state_dir();
-        fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!("state.json.{}", std::process::id()));
-        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        fs::rename(tmp, dir.join("state.json"))?;
-        Ok(())
+        write_durably(
+            &state_dir().join("state.json"),
+            &serde_json::to_string_pretty(self)?,
+        )
     }
 
     /// Change the saved state. The dashboard, the commands and the keys of the bar
     /// all write it, so each change is read, made and written under a lock.
     pub fn update<T>(change: impl FnOnce(&mut State) -> T) -> Result<T> {
-        use std::os::fd::AsRawFd;
-        let dir = state_dir();
-        fs::create_dir_all(&dir)?;
-        let lock = fs::File::create(dir.join("state.lock"))?;
-        // SAFETY: flock on a descriptor this function owns; it is released when the
-        // file is closed at the end of the function.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let mut state = State::load();
-        let out = change(&mut state);
-        state.save()?;
-        Ok(out)
+        locked("state.lock", || {
+            let mut state = State::load();
+            let out = change(&mut state);
+            state.save()?;
+            Ok(out)
+        })
     }
 
     /// The model and the effort a session gets when its start names none.

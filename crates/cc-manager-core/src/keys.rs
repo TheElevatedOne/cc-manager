@@ -80,7 +80,7 @@ pub const DASHBOARD: &[Binding] = &[
         Act::Close,
         "close",
         "x del",
-        "close the session; its conversation is kept",
+        "close or forget the session; its conversation is kept",
     ),
     bind(Act::Name, "name", "r", "name the tab"),
     bind(Act::Shell, "shell", "s", "open the session in its shell"),
@@ -160,13 +160,13 @@ pub const DASHBOARD: &[Binding] = &[
         Act::Restore,
         "restore",
         "b",
-        "bring back the sessions from before a restart",
+        "start all sessions again that do not run",
     ),
     bind(
         Act::Forget,
         "forget",
         "B",
-        "forget the sessions from before a restart",
+        "forget all sessions that do not run",
     ),
     bind(Act::Preview, "preview", "p", "show or hide the preview"),
     bind(Act::Usage, "usage", "u", "read the usage limits now"),
@@ -279,7 +279,7 @@ pub fn dashboard(cfg: &Config) -> Vec<Entry> {
         (
             Act::Restore,
             Act::Forget,
-            "bring back the sessions from before a restart, forget them",
+            "start the sessions again that do not run, forget them",
         ),
     ];
     let show = |act: Act| {

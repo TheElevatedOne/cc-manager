@@ -27,7 +27,7 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
   - [Model and effort](#model-and-effort)
   - [tmux configuration](#tmux-configuration)
   - [The manager session](#the-manager-session)
-  - [After a power cut or a restart](#after-a-power-cut-or-a-restart)
+  - [After a crash, a restart or a power cut](#after-a-crash-a-restart-or-a-power-cut)
   - [Command line](#command-line)
 - **[Configuration](#configuration)**
 - **[How it works](#how-it-works)**
@@ -64,8 +64,8 @@ Claude's accent colour. Dialogs open at the bottom of the screen, like Claude Co
 - **Manager session**: one session for telling Claude to open, check and close the others. CC Manager creates
   it with the name, directory and permission mode you choose, with Remote Control on, and can start it at
   login with a systemd user service. It is pinned to the top and <kbd>g</kbd> opens it.
-- **Recovery**: after a power cut or a restart, one key starts the sessions again that were open, each on
-  the conversation it had.
+- **Recovery**: a session is remembered until you close it. After a crash, a restart or a power cut the
+  sessions are still in the list, and one key starts them again, each on the conversation it had.
 - **Scriptable**: `cc-manager list|new|send|peek|rename|move|close` do the same from a shell, so the manager
   session itself can run the others.
 - **No API**: usage comes from the OAuth token Claude Code stores, everything else from files on disk.
@@ -124,6 +124,7 @@ sudo make install            # to /usr/local; PREFIX=/usr DESTDIR=... are honour
 `make install` puts the binary in `bin`, the bash, zsh and fish completions in their `share` directories and
 the example configuration files in `share/doc/cc-manager`. `make test` runs the tests; one of them needs tmux.
 `tests/roundtrip.sh` drives the command line through whole sessions with `cat` in place of Claude Code.
+`tests/recovery.sh` ends sessions in every way they can end and checks which of them are remembered.
 
 ### macOS
 
@@ -180,7 +181,7 @@ Press <kbd>n</kbd>, type a directory or a few letters of a project you have used
 | <kbd>Home</kbd> / <kbd>End</kbd> | Select the first / the last session |
 | <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>↓</kbd> <kbd>J</kbd> | Move the tab up / down |
 | <kbd>n</kbd> | Start a session: directory, new / continue / pick a conversation, model, effort, name |
-| <kbd>x</kbd>, <kbd>Del</kbd> | Close the session. Its conversation stays on disk |
+| <kbd>x</kbd>, <kbd>Del</kbd> | Close the session, or forget one that does not run. Its conversation stays on disk |
 | <kbd>r</kbd> | Name the tab |
 | <kbd>s</kbd> | Open the session in its shell |
 | <kbd>i</kbd> | Send a prompt to the session without opening it, or to the marked sessions |
@@ -194,7 +195,7 @@ Press <kbd>n</kbd>, type a directory or a few letters of a project you have used
 | <kbd>G</kbd> | Create the manager session, or change its name, mode, Remote Control and service |
 | <kbd>m</kbd> | Make the session the manager, or stop it being one |
 | <kbd>t</kbd> | Take over a session from another terminal: it is ended there and resumed here |
-| <kbd>b</kbd> / <kbd>B</kbd> | Bring back the sessions that were open before a restart / forget them |
+| <kbd>b</kbd> / <kbd>B</kbd> | Start all sessions again that do not run / forget them ([more](#after-a-crash-a-restart-or-a-power-cut)) |
 | <kbd>p</kbd> | Show or hide the preview |
 | <kbd>u</kbd> | Read the usage limits now |
 | <kbd>R</kbd>, <kbd>F5</kbd> | Refresh the list |
@@ -449,19 +450,36 @@ with the same commands and the same behaviour: it starts when you log in, brings
 seconds, and taking it away closes the manager session and nothing else. It cannot start before you log in.
 Under WSL the service needs systemd (`systemd=true` under `[boot]` in `/etc/wsl.conf`).
 
-### After a power cut or a restart
+### After a crash, a restart or a power cut
 
-CC Manager keeps a list of the sessions that run, in `~/.local/state/cc-manager/sessions.json`. When the
-computer went down while sessions were open, the dashboard says so on its last line the next time it is
-started. <kbd>b</kbd> starts all of them again, each in its directory and on the conversation it had, with
-the model, effort and permission mode it was started with, under the tab name and in the order it had.
-Sessions that already run again are left out, and a session in which nothing was said yet starts a new
-conversation. <kbd>B</kbd> forgets them; their conversations stay on disk.
+CC Manager remembers every session until you end it. Whatever else ends one, it stays in the list as
+`not running`, under the ones that run, with the time it last ran:
 
-`cc-manager restore` does the same from the command line, and `cc-manager restore --list` only shows them.
-A session you closed yourself is not brought back, and neither is the manager, which has its own way of
-starting. The list is brought up to date by the watcher, and whenever the dashboard is open or a
-`cc-manager` command runs.
+| What happened | The session |
+| --- | --- |
+| You closed it (<kbd>x</kbd>, `cc-manager close`), or quit Claude Code in it (`/exit`, <kbd>Ctrl</kbd>+<kbd>C</kbd> twice, <kbd>Ctrl</kbd>+<kbd>D</kbd>) | is forgotten |
+| `/clear` or `/resume` in it | the new conversation takes the place of the old one |
+| Claude Code, tmux or the terminal crashed or was killed | is remembered |
+| You logged out, the computer was restarted, shut down or lost power, once or several times | is remembered |
+| It could not be started again, or its directory is missing | stays remembered |
+
+<kbd>Enter</kbd> on such a row starts the session again and opens it, <kbd>x</kbd> forgets it.
+<kbd>b</kbd> starts all of them, <kbd>B</kbd> forgets all. A session comes back in its directory, on the
+conversation it had, with the model, effort and permission mode it was started with, under its tab name and
+in the order the tabs had. One in which nothing was said yet starts a new conversation. Forgetting a session
+does not touch its conversation.
+
+`cc-manager restore` does the same from the command line: without a name for all of them, with names only for
+those; `--list` shows them, `--forget` forgets them.
+
+- The sessions are noted every second (`refresh_ms`) by the watcher, the dashboard and the bar, in
+  `~/.local/state/cc-manager/sessions.json`. The file is saved at every change, and once a minute without one,
+  in a way that a power cut leaves the old list or the new one.
+- Sessions in other terminals are remembered too, and start in CC Manager. For those, only quitting Claude
+  Code in a shell that stays open counts as closing. Closing the whole terminal window looks like a crash.
+- When it cannot be told how a session ended, it is remembered. It takes ten seconds until a session that is
+  missing is shown as not running.
+- The manager session is not in this list: <kbd>g</kbd> or its service starts it.
 
 ### Command line
 
@@ -484,7 +502,7 @@ Commands:
   peek         Print the screen of a session
   manager      Show the manager session, or make a session the manager
   usage        Show the usage limits of the account
-  restore      Start the sessions again that were open when the computer went down
+  restore      Start the sessions again that ended without you: in a crash, a restart, a power cut
   guide        Print how an agent runs the sessions with cc-manager; the manager session is told this
   completions  Print a shell completion script
   help         Print this message or the help of the given subcommand(s)
@@ -576,8 +594,8 @@ is in [data/config.example.toml](data/config.example.toml).
 | `[keys]` | `{}` | Dashboard keys by action, such as `close = "x ctrl+w"`. `cc-manager keys` lists the actions |
 
 What you set in the dashboard (the manager, the order and names of the tabs, muted sessions, model and
-effort) is kept in `~/.local/state/cc-manager/state.json`, the sessions that run in `sessions.json` next to
-it.
+effort) is kept in `~/.local/state/cc-manager/state.json`, the sessions you have not closed in
+`sessions.json` next to it.
 
 ## How it works
 

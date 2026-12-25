@@ -28,6 +28,8 @@ pub enum Phase {
     Shell,
     /// The program exited with an error; the pane keeps its last output.
     Failed(Option<i32>),
+    /// It does not run, and is remembered until the user starts or forgets it.
+    Stopped,
     /// A status this version does not know: shown as Claude Code wrote it.
     Other(String),
 }
@@ -74,6 +76,7 @@ impl Phase {
             Phase::NeedsYou(_) => "waiting",
             Phase::Shell => "shell",
             Phase::Failed(_) => "failed",
+            Phase::Stopped => "stopped",
             Phase::Other(text) => text,
         }
     }
@@ -88,6 +91,7 @@ impl Phase {
             Phase::Shell => "shell".into(),
             Phase::Failed(Some(code)) => format!("failed · exit {code}"),
             Phase::Failed(None) => "failed".into(),
+            Phase::Stopped => "not running".into(),
             Phase::Other(text) => text.clone(),
         }
     }
@@ -100,7 +104,7 @@ impl Phase {
             Phase::NeedsYou(_) => "◆",
             Phase::Shell => "!",
             Phase::Failed(_) => "✗",
-            Phase::Other(_) => "○",
+            Phase::Stopped | Phase::Other(_) => "○",
         }
     }
 
@@ -112,6 +116,7 @@ impl Phase {
             Phase::NeedsYou(_) => Tone::Warn,
             Phase::Shell => Tone::Shell,
             Phase::Failed(_) => Tone::Bad,
+            Phase::Stopped => Tone::Quiet,
             Phase::Other(_) => Tone::Warn,
         }
     }

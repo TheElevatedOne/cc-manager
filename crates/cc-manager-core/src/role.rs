@@ -28,8 +28,9 @@ Run the other sessions with `cc-manager`, and only with it:
   cc-manager rename <session> <name>  name a session: its tab, and the session in Claude Code
   cc-manager restart <session>        start a session again whose program failed
   cc-manager take-over <session>      move a session from a plain terminal into CC Manager
-  cc-manager restore                  start the sessions again that were open when the computer
-                                      went down; --list only shows them
+  cc-manager restore [<session>]      start the sessions again that nobody closed and that do not
+                                      run: after a crash, a restart, a power cut. --list only shows
+                                      them, --forget drops them
   cc-manager usage                    the 5-hour and weekly limits
 
 <project> is a directory, or the name of a project Claude Code has been used in. <session> is a name

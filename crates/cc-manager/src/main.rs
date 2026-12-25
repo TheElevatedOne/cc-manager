@@ -214,8 +214,11 @@ enum Cmd {
         #[arg(long, hide = true)]
         tmux: bool,
     },
-    /// Start the sessions again that were open when the computer went down
+    /// Start the sessions again that ended without you: in a crash, a restart, a power cut
     Restore {
+        /// Only these, by name, directory or the start of the id; without one, all of them
+        #[arg(value_name = "SESSION")]
+        sessions: Vec<String>,
         /// Only list them
         #[arg(long)]
         list: bool,
@@ -250,8 +253,8 @@ enum Cmd {
 }
 
 fn load_sessions(cfg: &Config, with_stats: bool) -> Vec<Session> {
-    let mut list = sessions::discover(cfg);
-    recovery::observe(cfg, &State::load(), &list);
+    let mut list = recovery::look(cfg);
+    list.retain(|session| session.saved().is_none());
     if with_stats {
         StatsCache::default().fill(&mut list);
     }
@@ -349,7 +352,72 @@ fn list(cfg: &Config, as_json: bool) -> Result<()> {
     for row in &rows {
         print(row.iter().map(String::as_str).collect());
     }
+    // Not among the rows, which are the sessions that run.
+    let hint = match recovery::lost(cfg).len() {
+        0 => return Ok(()),
+        1 => "1 session ended without you: `cc-manager restore` starts it again".to_string(),
+        n => format!("{n} sessions ended without you: `cc-manager restore` starts them again"),
+    };
+    eprintln!("{hint}, with --list it only says which");
     Ok(())
+}
+
+/// `cc-manager restore`
+fn restore(
+    cfg: &Config,
+    exe: &std::path::Path,
+    names: &[String],
+    only_list: bool,
+    forget: bool,
+) -> Result<()> {
+    // The ones that do not run, and the ones whose program has failed: those have a
+    // tab still, so they are closed and not forgotten.
+    let mut waiting = recovery::look_until_settled(cfg);
+    waiting.retain(|s| s.saved().is_some() || (s.dead && !forget && recovery::of(s).is_some()));
+    let id = |session: &Session| match session.saved() {
+        Some(id) => Some(id.to_string()),
+        None => recovery::of(session).map(|saved| saved.session_id),
+    };
+    if !names.is_empty() {
+        let mut named = Vec::new();
+        for name in names {
+            named.push(sessions::find(&waiting, name)?.key.clone());
+        }
+        waiting.retain(|session| named.contains(&session.key));
+    }
+    if waiting.is_empty() {
+        println!("every session that was not closed is running");
+        return Ok(());
+    }
+    if only_list {
+        for session in &waiting {
+            println!(
+                "{}\t{}\t{}\t{}",
+                session.name,
+                session.cwd,
+                id(session).unwrap_or_default(),
+                match session.last_change() {
+                    Some(ms) => format!("ran until {}", fmt::since((ms / 1000) as i64)),
+                    None => session.phase().label(),
+                }
+            );
+        }
+        return Ok(());
+    }
+    let ids: Vec<String> = waiting.iter().filter_map(id).collect();
+    if forget {
+        println!("forgot {} sessions", recovery::forget(cfg, Some(&ids))?);
+        return Ok(());
+    }
+    let done = recovery::restore(cfg, exe, None, Some(&ids))?;
+    println!("{}", done.summary());
+    for name in &done.started {
+        println!("{name}");
+    }
+    match done.failed.is_empty() {
+        true => Ok(()),
+        false => bail!("some sessions could not be started; they stay remembered"),
+    }
 }
 
 /// The session a command names: by anything `find` knows, or as the session of
@@ -362,7 +430,16 @@ fn pick<'a>(
 ) -> Result<&'a Session> {
     match socket {
         Some(socket) => sessions::find_in_tmux(list, cfg, socket, session),
-        None => sessions::find(list, session),
+        None => sessions::find(list, session).or_else(|error| {
+            let lost: Vec<Session> = recovery::lost(cfg).iter().map(|s| s.row()).collect();
+            let Ok(one) = sessions::find(&lost, session) else {
+                return Err(error);
+            };
+            bail!(
+                "{} does not run: `cc-manager restore` with its name starts it again",
+                one.name
+            )
+        }),
     }
 }
 
@@ -556,7 +633,7 @@ fn status_line(
         sessions::Host::Tmux {
             socket, session, ..
         } => real(socket) == wanted && session == current,
-        sessions::Host::External => false,
+        sessions::Host::External | sessions::Host::Saved { .. } => false,
     };
     let ring: Vec<&Session> = list.iter().collect();
     // One line, and at once: tmux draws it as soon as it is there.
@@ -613,30 +690,11 @@ fn run(cli: Cli) -> Result<()> {
     };
     match command {
         Cmd::List { json } => list(&cfg, json),
-        Cmd::Restore { list, forget } => {
-            let lost = recovery::observe(&cfg, &State::load(), &sessions::discover(&cfg));
-            if lost.is_empty() {
-                println!("no sessions from before a restart");
-            } else if list {
-                for session in lost {
-                    println!(
-                        "{}\t{}\t{}",
-                        session.title(),
-                        session.cwd,
-                        session.session_id
-                    );
-                }
-            } else if forget {
-                println!("forgot {} sessions", recovery::forget()?);
-            } else {
-                let done = recovery::restore(&cfg, &exe, None)?;
-                println!("{}", done.summary());
-                for name in done.started {
-                    println!("{name}");
-                }
-            }
-            Ok(())
-        }
+        Cmd::Restore {
+            sessions,
+            list,
+            forget,
+        } => restore(&cfg, &exe, &sessions, list, forget),
         Cmd::Guide => {
             print!("{}", role::GUIDE);
             Ok(())

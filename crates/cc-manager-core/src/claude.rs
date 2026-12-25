@@ -76,8 +76,20 @@ pub fn kept_args(words: &[String]) -> Vec<String> {
 }
 
 /// The options a running Claude Code was started with that are kept when it is started again.
-pub fn launch_args(pid: u32) -> Vec<String> {
-    kept_args(&crate::sys::process_args(pid))
+/// None when its command line cannot be read, as when it is going away.
+pub fn launch_args(pid: u32) -> Option<Vec<String>> {
+    let words = crate::sys::process_args(pid);
+    let readable = words.iter().any(|word| !word.is_empty());
+    readable.then(|| kept_args(&words))
+}
+
+/// Whether Claude Code still lists the session of this process. It takes the entry
+/// away itself when it ends in order; after a crash the entry stays.
+pub fn listed(pid: u32) -> bool {
+    claude_dir()
+        .join("sessions")
+        .join(format!("{pid}.json"))
+        .exists()
 }
 
 /// Interactive Claude Code sessions that are running right now.
