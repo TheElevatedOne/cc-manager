@@ -227,6 +227,7 @@ used. When a session already runs on that conversation, the dialog offers to ope
 | `● done` (green) | It finished working since you last opened it |
 | `◆ needs you · …` | It waits for an answer. The reason follows: `permission prompt`, `input needed` (a question with choices), `plan approval`, `trust this folder`, `login`, `first-run setup`, `pick a conversation` |
 | `✗ failed · exit N` | Its program exited with an error. The last output is in the preview and <kbd>Enter</kbd> offers to start it again |
+| `○ not running` | It ended without you, in a crash, a restart or a power cut. <kbd>Enter</kbd> starts it again, <kbd>x</kbd> forgets it |
 
 A state Claude Code reports that is not in this table is shown under its own name. The first line of the
 dashboard counts the sessions that work and that need you.

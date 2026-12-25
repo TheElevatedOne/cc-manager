@@ -24,7 +24,24 @@ pub fn alive(pid: u32) -> bool {
         return false;
     }
     let asked = unsafe { libc::kill(pid, 0) };
-    asked == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    if asked != 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    // One that has ended keeps its number until the process that started it has asked
+    // for its status, which some never do.
+    !stat(pid as u32).is_some_and(|stat| ended(&stat))
+}
+
+/// What `/proc/<pid>/stat` says after the name of the program: the state, the parent...
+fn stat(pid: u32) -> Option<Vec<String>> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name, in brackets, can hold spaces and brackets itself.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    Some(rest.split_whitespace().map(str::to_string).collect())
+}
+
+fn ended(stat: &[String]) -> bool {
+    matches!(stat.first().map(String::as_str), Some("Z" | "X"))
 }
 
 /// Whether the process with this number is still the one that wrote `recorded`, the start
@@ -41,9 +58,8 @@ pub fn same_process(pid: u32, recorded: Option<&str>) -> bool {
 /// Start time of a process as Claude Code writes it down: field 22 of `/proc/<pid>/stat`.
 #[cfg(target_os = "linux")]
 fn start_time(pid: u32) -> Option<String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19).map(str::to_string)
+    let stat = stat(pid).filter(|stat| !ended(stat))?;
+    stat.get(19).cloned()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -55,10 +71,7 @@ fn start_time(_pid: u32) -> Option<String> {
 /// in. None when that has ended: the system's first process takes over what it leaves.
 #[cfg(not(target_os = "macos"))]
 pub fn parent(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The name of the program, in brackets, can hold spaces and brackets itself.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let parent = rest.split_whitespace().nth(1)?.parse().ok()?;
+    let parent = stat(pid)?.get(1)?.parse().ok()?;
     // With systemd it is the one of the user, under WSL a further `init`.
     let name = std::fs::read_to_string(format!("/proc/{parent}/comm")).unwrap_or_default();
     let first = parent <= 1 || name.starts_with("systemd") || name.starts_with("init");
@@ -300,7 +313,11 @@ mod tests {
         let (was_alive, same) = (alive(pid), same_process(pid, None));
         let started_by = parent(pid);
         child.kill().unwrap();
+        // It has ended, and nobody has asked for its status yet.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let left_over = alive(pid) || same_process(pid, None);
         child.wait().unwrap();
+        assert!(!left_over || MAC);
         assert_eq!(
             args[1..],
             ["-c", "read line", "sh", "two words"],
